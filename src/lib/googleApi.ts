@@ -1,5 +1,6 @@
-import { StationRecord, FallenCaneRecord } from '../types';
+import { StationRecord, FallenCaneRecord, StationItem, StationGroup } from '../types';
 import { TARGET_SPREADSHEET_ID } from './storage';
+import { formatSheetDate, extractGoogleDriveFileId } from './syncSheet';
 
 interface SheetCreationResult {
   spreadsheetId: string;
@@ -511,13 +512,14 @@ export async function fetchFallenCaneRecordsFromGoogleSheetApi(
         const driveUrl = row[4] || '';
         const recorder = row[5] || 'ผู้บันทึก';
         const timestamp = row[6] ? Date.parse(row[6]) : Date.now();
+        const parsedDate = formatSheetDate(thaiDate);
 
         return {
           id,
           stationName: station,
-          dateStr: new Date().toISOString().split('T')[0],
-          thaiDateFormatted: thaiDate,
-          buddhistYear: 2569,
+          dateStr: parsedDate.dateStr,
+          thaiDateFormatted: parsedDate.thaiFormatted || thaiDate,
+          buddhistYear: parsedDate.buddhistYear,
           imageUrl: driveUrl !== '-' ? driveUrl : '',
           driveUrl: driveUrl !== '-' ? driveUrl : undefined,
           note: note !== '-' ? note : '',
@@ -527,6 +529,7 @@ export async function fetchFallenCaneRecordsFromGoogleSheetApi(
           syncedToGoogleSheet: true,
         };
       })
+      .filter((r: FallenCaneRecord) => Boolean(extractGoogleDriveFileId(r.driveUrl || r.imageUrl)))
       .reverse();
   } catch (err) {
     console.warn('fetchFallenCaneRecordsFromGoogleSheetApi warning:', err);
@@ -535,16 +538,51 @@ export async function fetchFallenCaneRecordsFromGoogleSheetApi(
 }
 
 /**
- * Direct deletion of a row from a Google Sheet tab by Record ID
+ * Moves a Google Drive file to trash using its URL or file ID
+ */
+export async function trashGoogleDriveFileByUrl(
+  accessToken: string,
+  url?: string
+): Promise<boolean> {
+  if (!accessToken || !url) return false;
+  const fileId = extractGoogleDriveFileId(url);
+  if (!fileId) return false;
+  try {
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ trashed: true }),
+      }
+    );
+    return res.ok;
+  } catch (e) {
+    console.warn('trashGoogleDriveFileByUrl warning:', e);
+    return false;
+  }
+}
+
+/**
+ * Direct deletion of a row from a Google Sheet tab by Record ID AND trashes linked Google Drive files
  */
 export async function deleteRecordFromGoogleSheetDirect(
   accessToken: string,
   spreadsheetId: string,
   recordId: string,
-  tabTitle: string
+  tabTitle: string,
+  extraDriveUrls: Array<string | undefined> = []
 ): Promise<boolean> {
   if (!accessToken || !spreadsheetId || !recordId) return false;
   try {
+    // Also attempt to trash any Drive URLs known locally first
+    for (const u of extraDriveUrls) {
+      if (u) await trashGoogleDriveFileByUrl(accessToken, u);
+    }
+
     // 1. Get spreadsheet metadata to find sheetId (numeric gid)
     const metaRes = await fetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties`,
@@ -558,10 +596,10 @@ export async function deleteRecordFromGoogleSheetDirect(
     if (!sheetObj || sheetObj.properties?.sheetId === undefined) return false;
     const sheetNumericId = sheetObj.properties.sheetId;
 
-    // 2. Fetch Column A values to find matching row
+    // 2. Fetch rows A:H to find matching row and extract any Drive URLs in the row
     const valuesRes = await fetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-        tabTitle + '!A:A'
+        tabTitle + '!A:H'
       )}`,
       { headers: { Authorization: `Bearer ${accessToken}` } }
     );
@@ -574,6 +612,12 @@ export async function deleteRecordFromGoogleSheetDirect(
     for (let i = 0; i < rows.length; i++) {
       if (rows[i] && String(rows[i][0]).trim() === String(recordId).trim()) {
         rowIndex = i; // 0-based index
+        // Trash any Google Drive URLs stored in columns of this row
+        for (const cell of rows[i]) {
+          if (typeof cell === 'string' && extractGoogleDriveFileId(cell)) {
+            await trashGoogleDriveFileByUrl(accessToken, cell);
+          }
+        }
         break;
       }
     }
@@ -609,4 +653,144 @@ export async function deleteRecordFromGoogleSheetDirect(
     console.warn('deleteRecordFromGoogleSheetDirect error:', e);
     return false;
   }
+}
+
+/**
+ * Ensures that the tab "ตั้งค่าสถานีขนถ่าย" exists in the target Google Sheet
+ */
+export async function ensureStationConfigSheetTab(
+  accessToken: string,
+  spreadsheetId = TARGET_SPREADSHEET_ID
+): Promise<boolean> {
+  try {
+    const metaRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties.title`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (metaRes.ok) {
+      const meta = await metaRes.json();
+      if (meta.sheets?.some((s: any) => s.properties?.title === 'ตั้งค่าสถานีขนถ่าย')) {
+        return true;
+      }
+    }
+
+    const addSheetRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          requests: [
+            {
+              addSheet: {
+                properties: {
+                  title: 'ตั้งค่าสถานีขนถ่าย',
+                  gridProperties: { frozenRowCount: 1 },
+                },
+              },
+            },
+          ],
+        }),
+      }
+    );
+
+    if (addSheetRes.ok) {
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+          'ตั้งค่าสถานีขนถ่าย!A1:C1'
+        )}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            values: [['คีย์ตั้งค่า', 'ข้อมูล JSON', 'อัปเดตล่าสุด']],
+          }),
+        }
+      );
+      return true;
+    }
+  } catch (err) {
+    console.warn('ensureStationConfigSheetTab warning:', err);
+  }
+  return false;
+}
+
+/**
+ * Saves stations & groups directly into Google Sheet tab "ตั้งค่าสถานีขนถ่าย"
+ */
+export async function saveStationConfigToGoogleSheetDirect(
+  accessToken: string,
+  spreadsheetId = TARGET_SPREADSHEET_ID,
+  config: { stations: StationItem[]; groups: StationGroup[]; updatedAt: number }
+): Promise<boolean> {
+  if (!accessToken) return false;
+  try {
+    await ensureStationConfigSheetTab(accessToken, spreadsheetId);
+    const jsonStr = JSON.stringify(config);
+    const nowStr = new Date().toLocaleString('th-TH');
+    const res = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        'ตั้งค่าสถานีขนถ่าย!A2:C2'
+      )}?valueInputOption=RAW`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          values: [['station_config_v1', jsonStr, nowStr]],
+        }),
+      }
+    );
+    return res.ok;
+  } catch (err) {
+    console.warn('saveStationConfigToGoogleSheetDirect warning:', err);
+    return false;
+  }
+}
+
+/**
+ * Fetches stations & groups directly from Google Sheet tab "ตั้งค่าสถานีขนถ่าย"
+ */
+export async function fetchStationConfigFromGoogleSheetDirect(
+  accessToken: string,
+  spreadsheetId = TARGET_SPREADSHEET_ID
+): Promise<{ stations: StationItem[]; groups: StationGroup[]; updatedAt?: number } | null> {
+  if (!accessToken) return null;
+  try {
+    const res = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        'ตั้งค่าสถานีขนถ่าย!A2:C10'
+      )}`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const rows = json.values;
+    if (!Array.isArray(rows)) return null;
+    for (const row of rows) {
+      if (row && String(row[0]).trim() === 'station_config_v1' && row[1]) {
+        const parsed = JSON.parse(row[1]);
+        if (parsed && Array.isArray(parsed.stations) && parsed.stations.length > 0) {
+          return {
+            stations: parsed.stations,
+            groups: Array.isArray(parsed.groups) ? parsed.groups : [],
+            updatedAt: parsed.updatedAt,
+          };
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('fetchStationConfigFromGoogleSheetDirect warning:', err);
+  }
+  return null;
 }

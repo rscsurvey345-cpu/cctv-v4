@@ -184,6 +184,48 @@ function saveImageToDrive(folder, base64Data, filename) {
   }
 }
 
+// ดึง Google Drive File ID จากลิงก์
+function extractDriveFileIdFromUrl(url) {
+  if (!url || typeof url !== "string") return null;
+  const str = url.trim();
+  if (!str || str === "-") return null;
+  const dMatch = str.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  if (dMatch && dMatch[1]) return dMatch[1];
+  const idMatch = str.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idMatch && idMatch[1]) return idMatch[1];
+  if (/^[a-zA-Z0-9_-]{25,}$/.test(str)) return str;
+  return null;
+}
+
+// ย้ายไฟล์รูปใน Google Drive ไปถังขยะ (ลบออกจาก Drive)
+function trashDriveFileByUrl(url) {
+  const fileId = extractDriveFileIdFromUrl(url);
+  if (!fileId) return false;
+  try {
+    const file = DriveApp.getFileById(fileId);
+    if (!file.isTrashed()) {
+      file.setTrashed(true);
+    }
+    return true;
+  } catch (err) {
+    Logger.log("trashDriveFileByUrl error: " + err.toString());
+    return false;
+  }
+}
+
+// ตรวจสอบว่าไฟล์รูปใน Google Drive ยังมีอยู่จริงและไม่ได้อยู่ในถังขยะ
+function isDriveFileActive(url) {
+  const fileId = extractDriveFileIdFromUrl(url);
+  if (!fileId) return false;
+  try {
+    const file = DriveApp.getFileById(fileId);
+    return !file.isTrashed();
+  } catch (err) {
+    Logger.log("isDriveFileActive check failed: " + err.toString());
+    return false;
+  }
+}
+
 // จัดการคำขอแบบ POST (บันทึก / แก้ไข / ลบ)
 function doPost(e) {
   const lock = LockService.getScriptLock();
@@ -293,23 +335,29 @@ function doPost(e) {
       }
     }
     
-    // 3. ลบข้อมูลสถานการณ์ขนถ่าย (Delete Record)
+    // 3. ลบข้อมูลสถานการณ์ขนถ่าย (Delete Record + ลบรูปใน Drive)
     if (action === "deleteRecord") {
       const { sheet } = getOrCreateSheet(spreadsheet);
-      const recordId = postData.id || postData.recordId || (postData.record && (postData.record.id || postData.record.recordId));
+      const recObj = postData.record || {};
+      const recordId = postData.id || postData.recordId || recObj.id || recObj.recordId;
       if (!recordId) {
         return ContentService.createTextOutput(JSON.stringify({
           status: "error",
           message: "ไม่พบรหัสที่ต้องการลบ"
         })).setMimeType(ContentService.MimeType.JSON);
       }
+      if (recObj.scaleImageUrl) trashDriveFileByUrl(recObj.scaleImageUrl);
+      if (recObj.craneImageUrl) trashDriveFileByUrl(recObj.craneImageUrl);
+
       const data = sheet.getDataRange().getValues();
       for (let i = 1; i < data.length; i++) {
         if (String(data[i][0]).trim() == String(recordId).trim()) {
+          trashDriveFileByUrl(data[i][6]);
+          trashDriveFileByUrl(data[i][7]);
           sheet.deleteRow(i + 1);
           return ContentService.createTextOutput(JSON.stringify({
             status: "success",
-            message: "ลบข้อมูลสำเร็จ"
+            message: "ลบข้อมูลและรูปภาพใน Google Drive สำเร็จ"
           })).setMimeType(ContentService.MimeType.JSON);
         }
       }
@@ -326,8 +374,21 @@ function doPost(e) {
       const rec = postData.record;
       const dailyFolder = getOrCreateDailyFolder(fallenRootFolder, rec.dateStr, rec.thaiDateFormatted);
 
-      let imageUrl = "";
       const recordId = rec.id || ("FALLEN-" + Date.now());
+      // ป้องกันการบันทึกซ้ำสำหรับ ID เดิม
+      const existingData = fallenSheet.getDataRange().getValues();
+      for (let i = 1; i < existingData.length; i++) {
+        if (String(existingData[i][0]).trim() == String(recordId).trim()) {
+          return ContentService.createTextOutput(JSON.stringify({
+            status: "success",
+            message: "รายการนี้ถูกบันทึกไว้แล้ว",
+            imageUrl: existingData[i][4] || "",
+            recordId: recordId
+          })).setMimeType(ContentService.MimeType.JSON);
+        }
+      }
+
+      let imageUrl = "";
       const stationClean = (rec.stationName || "สถานี").replace(/[\s\/]/g, "_");
 
       if (rec.imageUrl && rec.imageUrl.startsWith("data:image")) {
@@ -358,23 +419,28 @@ function doPost(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 5. ลบรายงานอ้อยตกหล่น (Delete Fallen Cane Record)
+    // 5. ลบรายงานอ้อยตกหล่น (Delete Fallen Cane Record + ลบรูปใน Drive)
     if (action === "deleteFallenCaneRecord") {
       const fallenSheet = getOrCreateFallenCaneSheet(spreadsheet);
-      const recordId = postData.id || postData.recordId || (postData.record && (postData.record.id || postData.record.recordId));
+      const recObj = postData.record || {};
+      const recordId = postData.id || postData.recordId || recObj.id || recObj.recordId;
       if (!recordId) {
         return ContentService.createTextOutput(JSON.stringify({
           status: "error",
           message: "ไม่พบรหัสที่ต้องการลบ"
         })).setMimeType(ContentService.MimeType.JSON);
       }
+      if (recObj.imageUrl) trashDriveFileByUrl(recObj.imageUrl);
+      if (recObj.driveUrl) trashDriveFileByUrl(recObj.driveUrl);
+
       const data = fallenSheet.getDataRange().getValues();
       for (let i = 1; i < data.length; i++) {
         if (String(data[i][0]).trim() == String(recordId).trim()) {
+          trashDriveFileByUrl(data[i][4]);
           fallenSheet.deleteRow(i + 1);
           return ContentService.createTextOutput(JSON.stringify({
             status: "success",
-            message: "ลบรายงานอ้อยตกหล่นสำเร็จ"
+            message: "ลบรายงานอ้อยตกหล่นและรูปภาพใน Google Drive สำเร็จ"
           })).setMimeType(ContentService.MimeType.JSON);
         }
       }
@@ -449,7 +515,7 @@ function doGet(e) {
       rows.push(row);
     }
 
-    // 2. Fallen cane records
+    // 2. Fallen cane records (เฉพาะรายการที่มีอยู่จริงใน Google Sheet และไฟล์รูปยังไม่ถูกลบใน Google Drive)
     const fallenData = fallenSheet.getDataRange().getValues();
     const fallenHeaders = fallenData[0] || [];
     const fallenRows = [];
@@ -458,7 +524,10 @@ function doGet(e) {
       for (let j = 0; j < fallenHeaders.length; j++) {
         row[fallenHeaders[j]] = fallenData[i][j];
       }
-      fallenRows.push(row);
+      const imgLink = row["ลิงก์รูปอ้อยตกหล่น (Google Drive)"];
+      if (isDriveFileActive(imgLink)) {
+        fallenRows.push(row);
+      }
     }
     
     // 3. Station Config (if available)

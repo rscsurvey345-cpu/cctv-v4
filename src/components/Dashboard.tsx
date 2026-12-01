@@ -52,7 +52,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import { PhotoModal } from './PhotoModal';
-import { getDriveThumbnailUrl, getDriveFallbackUrl } from '../lib/syncSheet';
+import {
+  getDriveThumbnailUrl,
+  getDriveFallbackUrl,
+  extractGoogleDriveFileId,
+} from '../lib/syncSheet';
 
 interface DashboardProps {
   records: StationRecord[];
@@ -106,13 +110,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
     timeSlot?: string;
   } | null>(null);
 
-  // Calendar filter for Fallen Sugarcane
-  const [fallenFilterDate, setFallenFilterDate] = useState<string>('all');
+  // Calendar filter for Fallen Sugarcane (default to today's date so saved records appear by current date or calendar selection)
+  const [fallenFilterDate, setFallenFilterDate] = useState<string>(today.dateStr);
+  const [brokenFallenDriveIds, setBrokenFallenDriveIds] = useState<Set<string>>(new Set());
+
+  const verifiedFallenCaneRecords = useMemo(() => {
+    return fallenCaneRecords.filter(
+      (r) =>
+        r.syncedToGoogleSheet === true &&
+        Boolean(extractGoogleDriveFileId(r.driveUrl || r.imageUrl)) &&
+        !brokenFallenDriveIds.has(r.id)
+    );
+  }, [fallenCaneRecords, brokenFallenDriveIds]);
 
   const filteredFallenCaneRecords = useMemo(() => {
-    if (fallenFilterDate === 'all') return fallenCaneRecords;
-    return fallenCaneRecords.filter((r) => r.dateStr === fallenFilterDate);
-  }, [fallenCaneRecords, fallenFilterDate]);
+    if (fallenFilterDate === 'all') return verifiedFallenCaneRecords;
+    return verifiedFallenCaneRecords.filter((r) => r.dateStr === fallenFilterDate);
+  }, [verifiedFallenCaneRecords, fallenFilterDate]);
 
   // Filter records based on selected period (before group filter, for group breakdown)
   const periodRecords = useMemo(() => {
@@ -846,7 +860,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Calendar filter for date selection */}
-            <div className="flex items-center gap-2 bg-amber-50 border border-amber-300 rounded-xl px-3 py-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2 bg-amber-50 border border-amber-300 rounded-xl px-3 py-1.5 text-xs">
               <Calendar className="w-4 h-4 text-amber-600" />
               <span className="text-amber-900 font-semibold">เลือกวันที่:</span>
               <input
@@ -855,6 +869,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 onChange={(e) => setFallenFilterDate(e.target.value || 'all')}
                 className="bg-white border border-amber-300 rounded-lg px-2 py-1 text-xs text-slate-800 outline-hidden font-medium"
               />
+              {fallenFilterDate !== today.dateStr && (
+                <button
+                  type="button"
+                  onClick={() => setFallenFilterDate(today.dateStr)}
+                  className="text-amber-800 hover:text-amber-950 underline font-semibold text-[11px] cursor-pointer ml-1"
+                >
+                  วันนี้
+                </button>
+              )}
               {fallenFilterDate !== 'all' && (
                 <button
                   type="button"
@@ -969,6 +992,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                   const fallback = getDriveFallbackUrl(item.imageUrl);
                                   if (fallback && target.src !== fallback) {
                                     target.src = fallback;
+                                  } else {
+                                    setBrokenFallenDriveIds((prev) => {
+                                      if (prev.has(item.id)) return prev;
+                                      const next = new Set(prev);
+                                      next.add(item.id);
+                                      return next;
+                                    });
                                   }
                                 }}
                               />

@@ -1,5 +1,5 @@
 import { StationRecord, StatusType, FallenCaneRecord, StationItem, StationGroup } from '../types';
-import { THAI_SHORT_MONTHS } from '../constants/stations';
+import { THAI_SHORT_MONTHS, THAI_MONTHS } from '../constants/stations';
 import {
   DEFAULT_SCRIPT_WEBHOOK_URL,
   TARGET_SPREADSHEET_ID,
@@ -58,8 +58,15 @@ export function getDriveFallbackUrl(url?: string): string {
   return trimmed;
 }
 
+function toLocalIsoDate(d: Date): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 /**
- * Formats date from Google Sheet row
+ * Formats date from Google Sheet row (supports ISO strings, YYYY-MM-DD, DD/MM/YYYY, and Thai formats e.g. "30 พ.ย. 2569")
  */
 export function formatSheetDate(raw: any): { thaiFormatted: string; dateStr: string; buddhistYear: number } {
   if (!raw) {
@@ -69,14 +76,14 @@ export function formatSheetDate(raw: any): { thaiFormatted: string; dateStr: str
     const d = today.getDate();
     return {
       thaiFormatted: `${d} ${THAI_SHORT_MONTHS[m]} ${thaiYear}`,
-      dateStr: today.toISOString().split('T')[0],
+      dateStr: toLocalIsoDate(today),
       buddhistYear: thaiYear,
     };
   }
 
   const rawStr = String(raw).trim();
 
-  // If ISO string like 2569-09-20T17:00:00.000Z or standard ISO
+  // 1. ISO string like 2026-11-30T17:00:00.000Z or 2569-11-30T...
   if (rawStr.includes('T') && rawStr.includes('Z')) {
     const utc = new Date(rawStr).getTime();
     if (!isNaN(utc)) {
@@ -93,14 +100,66 @@ export function formatSheetDate(raw: any): { thaiFormatted: string; dateStr: str
     }
   }
 
-  // If already Thai formatted string
-  let detectedYear = 2569;
+  // 2. ISO date YYYY-MM-DD
+  const isoMatch = rawStr.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (isoMatch) {
+    const rawYear = parseInt(isoMatch[1], 10);
+    const m = parseInt(isoMatch[2], 10) - 1;
+    const d = parseInt(isoMatch[3], 10);
+    const ceYear = rawYear > 2400 ? rawYear - 543 : rawYear;
+    const beYear = rawYear > 2400 ? rawYear : rawYear + 543;
+    return {
+      thaiFormatted: `${d} ${THAI_SHORT_MONTHS[m] || ''} ${beYear}`,
+      dateStr: `${ceYear}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+      buddhistYear: beYear,
+    };
+  }
+
+  // 3. Slash format DD/MM/YYYY
+  const slashMatch = rawStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (slashMatch) {
+    const d = parseInt(slashMatch[1], 10);
+    const m = parseInt(slashMatch[2], 10) - 1;
+    const rawYear = parseInt(slashMatch[3], 10);
+    const ceYear = rawYear > 2400 ? rawYear - 543 : rawYear;
+    const beYear = rawYear > 2400 ? rawYear : rawYear + 543;
+    return {
+      thaiFormatted: `${d} ${THAI_SHORT_MONTHS[m] || ''} ${beYear}`,
+      dateStr: `${ceYear}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+      buddhistYear: beYear,
+    };
+  }
+
+  // 4. Thai formatted string e.g. "30 พ.ย. 2569" or "30 พฤศจิกายน 2569"
+  const thaiParts = rawStr.replace(/^วันที่\s*/, '').replace(/พ\.ศ\.\s*/g, '').trim().split(/\s+/);
+  if (thaiParts.length >= 3) {
+    const d = parseInt(thaiParts[0], 10);
+    const mText = thaiParts[1];
+    const yNum = parseInt(thaiParts[2], 10);
+    let mIdx = THAI_SHORT_MONTHS.indexOf(mText);
+    if (mIdx < 0) {
+      mIdx = THAI_MONTHS.indexOf(mText);
+    }
+    if (!isNaN(d) && mIdx >= 0 && !isNaN(yNum)) {
+      const ceYear = yNum > 2400 ? yNum - 543 : yNum;
+      const beYear = yNum > 2400 ? yNum : yNum + 543;
+      const dateStr = `${ceYear}-${String(mIdx + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      return {
+        thaiFormatted: `${d} ${THAI_SHORT_MONTHS[mIdx]} ${beYear}`,
+        dateStr,
+        buddhistYear: beYear,
+      };
+    }
+  }
+
+  const today = new Date();
+  let detectedYear = today.getFullYear() + 543;
   if (rawStr.includes('2570')) detectedYear = 2570;
   else if (rawStr.includes('2569')) detectedYear = 2569;
 
   return {
     thaiFormatted: rawStr,
-    dateStr: new Date().toISOString().split('T')[0],
+    dateStr: toLocalIsoDate(today),
     buddhistYear: detectedYear,
   };
 }
@@ -273,7 +332,11 @@ export async function fetchRecordsFromGoogleSheet(
       const parsedFallenCane: FallenCaneRecord[] = Array.isArray(json.fallenCaneData)
         ? json.fallenCaneData
             .map((row: any, i: number) => parseFallenCaneSheetRowToRecord(row, i))
-            .filter((r: FallenCaneRecord) => !deletedFallenIds.has(r.id))
+            .filter(
+              (r: FallenCaneRecord) =>
+                !deletedFallenIds.has(r.id) &&
+                Boolean(extractGoogleDriveFileId(r.driveUrl || r.imageUrl))
+            )
             .reverse()
         : [];
 
@@ -367,35 +430,18 @@ export function mergeLocalAndCloudRecords(
 }
 
 /**
- * Merges local fallen cane records and cloud records seamlessly
- * Preserves local images if cloud has not yet populated them
+ * Reconciles local and cloud fallen cane records.
+ * Cloud (Google Sheet + Google Drive) is strictly authoritative:
+ * any previously synced record missing from cloud was deleted and is removed.
  */
 export function mergeLocalAndCloudFallenCaneRecords(
-  localRecords: FallenCaneRecord[],
+  _localRecords: FallenCaneRecord[],
   cloudRecords: FallenCaneRecord[]
 ): FallenCaneRecord[] {
   const deletedFallenIds = getDeletedFallenCaneIds();
-  const cleanLocal = localRecords.filter((r) => !deletedFallenIds.has(r.id));
-  const cleanCloud = cloudRecords.filter((r) => !deletedFallenIds.has(r.id));
-
-  if (cleanCloud.length === 0) return cleanLocal;
-
-  const localMap = new Map<string, FallenCaneRecord>();
-  cleanLocal.forEach((r) => localMap.set(r.id, r));
-
-  const cloudMap = new Map<string, FallenCaneRecord>();
-  const enrichedCloud = cleanCloud.map((cloudRec) => {
-    const localMatch = localMap.get(cloudRec.id);
-    if (!localMatch) return cloudRec;
-    return {
-      ...cloudRec,
-      imageUrl: cloudRec.imageUrl || localMatch.imageUrl,
-      imageName: cloudRec.imageName || localMatch.imageName,
-    };
-  });
-
-  enrichedCloud.forEach((r) => cloudMap.set(r.id, r));
-
-  const unsyncedLocal = cleanLocal.filter((r) => !r.syncedToGoogleSheet && !cloudMap.has(r.id));
-  return [...unsyncedLocal, ...enrichedCloud];
+  return cloudRecords.filter(
+    (r) =>
+      !deletedFallenIds.has(r.id) &&
+      Boolean(extractGoogleDriveFileId(r.driveUrl || r.imageUrl))
+  );
 }

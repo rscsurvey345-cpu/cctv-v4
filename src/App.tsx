@@ -20,6 +20,8 @@ import {
   saveStationItems,
   loadStationGroups,
   saveStationGroups,
+  loadStationConfigUpdatedAt,
+  saveStationConfigUpdatedAt,
   resetStationsToDefault,
   DEFAULT_SCRIPT_WEBHOOK_URL,
   TARGET_SPREADSHEET_ID,
@@ -48,6 +50,8 @@ import {
   appendFallenCaneRecordToGoogleSheetDirect,
   fetchFallenCaneRecordsFromGoogleSheetApi,
   deleteRecordFromGoogleSheetDirect,
+  saveStationConfigToGoogleSheetDirect,
+  fetchStationConfigFromGoogleSheetDirect,
 } from './lib/googleApi';
 import { User } from 'firebase/auth';
 import { FileSpreadsheet, HardDrive, CheckCircle2, AlertCircle } from 'lucide-react';
@@ -96,30 +100,20 @@ export default function App() {
             });
           }
 
-          if (res.fallenCaneRecords && res.fallenCaneRecords.length > 0) {
-            setFallenCaneRecords((prev) => {
-              const mergedFallen = mergeLocalAndCloudFallenCaneRecords(prev, res.fallenCaneRecords);
-              saveFallenCaneRecords(mergedFallen);
-              return mergedFallen;
-            });
-          }
+          // Authoritatively reconcile fallen cane records against Google Sheet & Google Drive (even if empty [])
+          setFallenCaneRecords((prev) => {
+            const mergedFallen = mergeLocalAndCloudFallenCaneRecords(
+              prev,
+              res.fallenCaneRecords || []
+            );
+            saveFallenCaneRecords(mergedFallen);
+            return mergedFallen;
+          });
 
-          if (res.stationConfig && Array.isArray(res.stationConfig.stations) && res.stationConfig.stations.length > 0) {
-            const normalizedStations = [...res.stationConfig.stations]
-              .sort((a, b) => a.order - b.order)
-              .map((s, idx) => ({ ...s, order: idx }));
-            const normalizedGroups = Array.isArray(res.stationConfig.groups)
-              ? [...res.stationConfig.groups]
-                  .sort((a, b) => a.order - b.order)
-                  .map((g, idx) => ({ ...g, order: idx }))
-              : [];
-            setStations(normalizedStations);
-            saveStationItems(normalizedStations);
-            setStationGroups(normalizedGroups);
-            saveStationGroups(normalizedGroups);
-          }
+          const localCfgUpdatedAt = loadStationConfigUpdatedAt();
+          let latestCloudCfg = res.stationConfig;
 
-          // If signed in with Google, also check Google Sheets API directly for fallen cane
+          // If signed in with Google, also check Google Sheets API directly for fallen cane & station config
           const token = accessToken || (await getAccessToken());
           if (token) {
             try {
@@ -127,15 +121,52 @@ export default function App() {
                 token,
                 TARGET_SPREADSHEET_ID
               );
-              if (directFallen && directFallen.length > 0) {
+              if (directFallen && directFallen.length > 0 && (!res.fallenCaneRecords || res.fallenCaneRecords.length === 0)) {
                 setFallenCaneRecords((prev) => {
                   const mergedFallen = mergeLocalAndCloudFallenCaneRecords(prev, directFallen);
                   saveFallenCaneRecords(mergedFallen);
                   return mergedFallen;
                 });
               }
+
+              const directCfg = await fetchStationConfigFromGoogleSheetDirect(
+                token,
+                TARGET_SPREADSHEET_ID
+              );
+              if (
+                directCfg &&
+                (!latestCloudCfg || (directCfg.updatedAt || 0) >= (latestCloudCfg.updatedAt || 0))
+              ) {
+                latestCloudCfg = directCfg;
+              }
             } catch (apiErr) {
-              console.warn('Direct Google Sheet API fallen cane check:', apiErr);
+              console.warn('Direct Google Sheet API check:', apiErr);
+            }
+          }
+
+          if (
+            latestCloudCfg &&
+            Array.isArray(latestCloudCfg.stations) &&
+            latestCloudCfg.stations.length > 0
+          ) {
+            const cloudTs = latestCloudCfg.updatedAt || 0;
+            // Apply cloud station config if it is newer than (or equal to) local, or if local has never pushed a timestamp
+            if (cloudTs >= localCfgUpdatedAt || localCfgUpdatedAt === 0) {
+              const normalizedStations = [...latestCloudCfg.stations]
+                .sort((a, b) => a.order - b.order)
+                .map((s, idx) => ({ ...s, order: idx }));
+              const normalizedGroups = Array.isArray(latestCloudCfg.groups)
+                ? [...latestCloudCfg.groups]
+                    .sort((a, b) => a.order - b.order)
+                    .map((g, idx) => ({ ...g, order: idx }))
+                : [];
+              setStations(normalizedStations);
+              saveStationItems(normalizedStations);
+              setStationGroups(normalizedGroups);
+              saveStationGroups(normalizedGroups);
+              if (cloudTs > 0) {
+                saveStationConfigUpdatedAt(cloudTs);
+              }
             }
           }
 
@@ -397,7 +428,7 @@ export default function App() {
     showNotification(`อัปเดตข้อมูล ${updated.stationName} สำเร็จ`);
   };
 
-  // Delete record handler - permanently removes from sheet, cloud, and local state
+  // Delete record handler - permanently removes from sheet, Google Drive, and local state
   const handleDeleteRecord = async (id: string) => {
     const target = records.find((r) => r.id === id);
     addDeletedRecordId(id);
@@ -405,13 +436,17 @@ export default function App() {
     setRecords(newRecords);
     saveRecords(newRecords);
 
-    // 1. Sync delete to Google Apps Script Webhook with explicit ID
+    // 1. Sync delete to Google Apps Script Webhook (including Drive URLs so Apps Script trashes Drive files)
     const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
     if (targetWebhook) {
-      await syncToAppsScriptWebhook('deleteRecord', id);
+      await syncToAppsScriptWebhook('deleteRecord', {
+        id,
+        scaleImageUrl: target?.scaleDriveId || target?.scaleImageUrl,
+        craneImageUrl: target?.craneDriveId || target?.craneImageUrl,
+      });
     }
 
-    // 2. Direct Google Sheets API deletion if authenticated
+    // 2. Direct Google Sheets & Drive API deletion if authenticated
     const currentToken = accessToken || (await getAccessToken());
     if (currentToken) {
       try {
@@ -419,7 +454,8 @@ export default function App() {
           currentToken,
           TARGET_SPREADSHEET_ID,
           id,
-          'ข้อมูลสถานการณ์ขนถ่าย'
+          'ข้อมูลสถานการณ์ขนถ่าย',
+          [target?.scaleDriveId, target?.scaleImageUrl, target?.craneDriveId, target?.craneImageUrl]
         );
       } catch (sheetApiErr) {
         console.warn('Direct Google Sheet API delete record:', sheetApiErr);
@@ -427,7 +463,7 @@ export default function App() {
     }
 
     showNotification(
-      `ลบข้อมูล ${target ? target.stationName : ''} เรียบร้อยแล้ว`,
+      `ลบข้อมูล ${target ? target.stationName : ''} และรูปภาพใน Google Drive เรียบร้อยแล้ว`,
       'info'
     );
 
@@ -498,34 +534,33 @@ export default function App() {
       }
 
       // 2. Sync to Apps Script webhook (Permanent connection)
+      //    If already uploaded to Drive & appended via OAuth, send drive URL to avoid duplicate uploads
       const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-      if (targetWebhook) {
+      if (targetWebhook && !fullRecord.syncedToGoogleSheet) {
         await syncToAppsScriptWebhook('addFallenCaneRecord', {
           ...fullRecord,
           imageUrl: uploadedDriveUrl || fullRecord.imageUrl,
         });
-        fullRecord.syncedToGoogleSheet = true;
       }
 
-      const updated = [fullRecord, ...fallenCaneRecords];
-      setFallenCaneRecords(updated);
-      saveFallenCaneRecords(updated);
-
-      showNotification(
-        `บันทึกรายงานอ้อยตกหล่น (${fullRecord.stationName}) ลง Google Sheet (1sWtO4fwScHbvDmu0PrGhFn3__k4QIBjlvDe70Rdokjw) เรียบร้อยแล้ว`,
-        'success'
-      );
-
-      // Trigger background sync to keep all devices updated
+      // Wait briefly then pull verified record (with Google Drive URL) back from Google Sheet
+      await new Promise((resolve) => setTimeout(resolve, 2200));
+      await refreshFromGoogleSheet(false);
+      // Secondary follow-up sync in case Apps Script took >2.2s to upload image & write row
       setTimeout(() => {
         refreshFromGoogleSheet(false);
-      }, 2500);
+      }, 2800);
+
+      showNotification(
+        `บันทึกรายงานอ้อยตกหล่น (${fullRecord.stationName}) ลง Google Sheet และ Google Drive เรียบร้อยแล้ว`,
+        'success'
+      );
     } finally {
       setIsSyncing(false);
     }
   };
 
-  // Delete Fallen Sugarcane Record handler
+  // Delete Fallen Sugarcane Record handler (removes from Google Sheet AND Google Drive)
   const handleDeleteFallenCaneRecord = async (id: string) => {
     const target = fallenCaneRecords.find((r) => r.id === id);
     addDeletedFallenCaneId(id);
@@ -533,13 +568,17 @@ export default function App() {
     setFallenCaneRecords(newRecords);
     saveFallenCaneRecords(newRecords);
 
-    // 1. Sync delete to Google Apps Script Webhook with explicit ID
+    // 1. Sync delete to Google Apps Script Webhook (including Drive URL so Apps Script trashes the Drive file)
     const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
     if (targetWebhook) {
-      await syncToAppsScriptWebhook('deleteFallenCaneRecord', id);
+      await syncToAppsScriptWebhook('deleteFallenCaneRecord', {
+        id,
+        imageUrl: target?.imageUrl,
+        driveUrl: target?.driveUrl,
+      });
     }
 
-    // 2. Direct Google Sheets API deletion if authenticated
+    // 2. Direct Google Sheets & Drive API deletion if authenticated
     const currentToken = accessToken || (await getAccessToken());
     if (currentToken) {
       try {
@@ -547,7 +586,8 @@ export default function App() {
           currentToken,
           TARGET_SPREADSHEET_ID,
           id,
-          'รายงานอ้อยตกหล่น'
+          'รายงานอ้อยตกหล่น',
+          [target?.driveUrl, target?.imageUrl]
         );
       } catch (sheetApiErr) {
         console.warn('Direct Google Sheet API delete fallen cane record:', sheetApiErr);
@@ -555,7 +595,7 @@ export default function App() {
     }
 
     showNotification(
-      `ลบรายงานอ้อยตกหล่น ${target ? target.stationName : ''} เรียบร้อยแล้ว`,
+      `ลบรายงานอ้อยตกหล่น ${target ? target.stationName : ''} และรูปภาพใน Google Drive เรียบร้อยแล้ว`,
       'info'
     );
 
@@ -640,7 +680,7 @@ export default function App() {
     showNotification('บันทึกการตั้งค่าการเชื่อมต่อแล้ว');
   };
 
-  // Update stations & groups configuration
+  // Update stations & groups configuration and sync across all devices
   const handleUpdateStationConfig = async (
     nextStations: StationItem[],
     nextGroups: StationGroup[],
@@ -648,11 +688,13 @@ export default function App() {
   ) => {
     const normalizedStations = nextStations.map((s, idx) => ({ ...s, order: idx }));
     const normalizedGroups = nextGroups.map((g, idx) => ({ ...g, order: idx }));
+    const updatedAt = Date.now();
 
     setStations(normalizedStations);
     saveStationItems(normalizedStations);
     setStationGroups(normalizedGroups);
     saveStationGroups(normalizedGroups);
+    saveStationConfigUpdatedAt(updatedAt);
 
     const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
 
@@ -692,37 +734,82 @@ export default function App() {
       }
     }
 
+    const configPayload = {
+      stations: normalizedStations,
+      groups: normalizedGroups,
+      updatedAt,
+    };
+
+    const currentToken = accessToken || (await getAccessToken());
+    if (currentToken) {
+      saveStationConfigToGoogleSheetDirect(currentToken, TARGET_SPREADSHEET_ID, configPayload);
+    }
+
     if (targetWebhook) {
-      syncToAppsScriptWebhook('saveStationConfig', {
-        stations: normalizedStations,
-        groups: normalizedGroups,
-        updatedAt: Date.now(),
-      });
+      syncToAppsScriptWebhook('saveStationConfig', configPayload);
     }
 
     if (renameInfo) {
       showNotification(
-        `เปลี่ยนชื่อสถานีเป็น "${renameInfo.newName}" เรียบร้อยแล้ว`,
+        `เปลี่ยนชื่อสถานีเป็น "${renameInfo.newName}" และซิงก์ข้อมูลเรียบร้อยแล้ว`,
         'success'
       );
     } else {
-      showNotification('บันทึกการตั้งค่าสถานีขนถ่ายเรียบร้อยแล้ว', 'success');
+      showNotification('บันทึกและซิงก์การตั้งค่าสถานีขนถ่ายไปยังทุกอุปกรณ์แล้ว', 'success');
+    }
+  };
+
+  // Explicit push current station settings to Cloud
+  const handlePushStationConfigToCloud = async () => {
+    setIsSyncing(true);
+    try {
+      const updatedAt = Date.now();
+      saveStationConfigUpdatedAt(updatedAt);
+      const configPayload = {
+        stations,
+        groups: stationGroups,
+        updatedAt,
+      };
+      const currentToken = accessToken || (await getAccessToken());
+      if (currentToken) {
+        await saveStationConfigToGoogleSheetDirect(
+          currentToken,
+          TARGET_SPREADSHEET_ID,
+          configPayload
+        );
+      }
+      const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
+      if (targetWebhook) {
+        await syncToAppsScriptWebhook('saveStationConfig', configPayload);
+      }
+      showNotification('ซิงค์รายการสถานีและกลุ่มขึ้น Google Sheet สำหรับทุกอุปกรณ์เรียบร้อยแล้ว', 'success');
+    } finally {
+      setIsSyncing(false);
     }
   };
 
   // Reset stations back to default 43 stations
-  const handleResetStationsDefault = () => {
+  const handleResetStationsDefault = async () => {
     const defaults = resetStationsToDefault();
+    const updatedAt = Date.now();
+    saveStationConfigUpdatedAt(updatedAt);
     setStations(defaults.stations);
     setStationGroups(defaults.groups);
 
+    const configPayload = {
+      stations: defaults.stations,
+      groups: defaults.groups,
+      updatedAt,
+    };
+
+    const currentToken = accessToken || (await getAccessToken());
+    if (currentToken) {
+      await saveStationConfigToGoogleSheetDirect(currentToken, TARGET_SPREADSHEET_ID, configPayload);
+    }
+
     const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
     if (targetWebhook) {
-      syncToAppsScriptWebhook('saveStationConfig', {
-        stations: defaults.stations,
-        groups: defaults.groups,
-        updatedAt: Date.now(),
-      });
+      await syncToAppsScriptWebhook('saveStationConfig', configPayload);
     }
 
     showNotification(`รีเซ็ตรายชื่อสถานีกลับเป็นค่าเริ่มต้น (${defaults.stations.length} สถานี) แล้ว`, 'info');
@@ -827,6 +914,14 @@ export default function App() {
             groups={stationGroups}
             onUpdateConfig={handleUpdateStationConfig}
             onResetDefault={handleResetStationsDefault}
+            syncConfig={syncConfig}
+            onSaveSyncConfig={handleSaveSyncConfig}
+            onPushToCloud={handlePushStationConfigToCloud}
+            onPullFromCloud={() => refreshFromGoogleSheet(true)}
+            isSyncing={isSyncing}
+            isRefreshing={isRefreshing}
+            lastRefreshed={lastRefreshed}
+            googleUserEmail={user?.email}
           />
         )}
 

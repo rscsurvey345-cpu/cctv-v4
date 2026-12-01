@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { StationGroup, StationItem } from '../types';
+import { StationGroup, StationItem, GoogleSyncConfig } from '../types';
 import {
   Plus,
   Trash2,
@@ -17,7 +17,11 @@ import {
   ArrowUpDown,
   FolderInput,
   AlertCircle,
+  RefreshCw,
+  Code2,
+  Cloud,
 } from 'lucide-react';
+import { AppsScriptView } from './AppsScriptView';
 
 interface StationSettingsProps {
   stations: StationItem[];
@@ -28,6 +32,14 @@ interface StationSettingsProps {
     renameInfo?: { oldName: string; newName: string; updateRecords: boolean }
   ) => void;
   onResetDefault: () => void;
+  syncConfig?: GoogleSyncConfig;
+  onSaveSyncConfig?: (cfg: GoogleSyncConfig) => void;
+  onPushToCloud?: () => void;
+  onPullFromCloud?: () => void;
+  isSyncing?: boolean;
+  isRefreshing?: boolean;
+  lastRefreshed?: string;
+  googleUserEmail?: string | null;
 }
 
 export const StationSettings: React.FC<StationSettingsProps> = ({
@@ -35,6 +47,14 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
   groups,
   onUpdateConfig,
   onResetDefault,
+  syncConfig,
+  onSaveSyncConfig,
+  onPushToCloud,
+  onPullFromCloud,
+  isSyncing = false,
+  isRefreshing = false,
+  lastRefreshed = '',
+  googleUserEmail,
 }) => {
   // New Station Form State
   const [newStationName, setNewStationName] = useState('');
@@ -67,6 +87,7 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
   const [confirmDeleteStationId, setConfirmDeleteStationId] = useState<string | null>(null);
   const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [showAppsScriptPanel, setShowAppsScriptPanel] = useState(false);
 
   // Bulk Selection for Grouping
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -499,7 +520,67 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
             )}
           </div>
         </div>
+
+        {/* Cross-device Cloud Sync Bar */}
+        <div className="mt-4 pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-slate-600">
+            <Cloud className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              ซิงค์ข้อมูลสถานีและกลุ่มผ่าน Google Sheet เพื่อให้อุปกรณ์ทุกเครื่องใช้งานรายการเดียวกัน
+              {lastRefreshed ? ` (อัปเดตล่าสุด ${lastRefreshed})` : ''}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onPullFromCloud && (
+              <button
+                type="button"
+                onClick={onPullFromCloud}
+                disabled={isRefreshing}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-teal-600 ${isRefreshing ? 'animate-spin' : ''}`} />
+                <span>{isRefreshing ? 'กำลังดึงข้อมูล...' : 'ดึงค่าจาก Cloud'}</span>
+              </button>
+            )}
+            {onPushToCloud && (
+              <button
+                type="button"
+                onClick={onPushToCloud}
+                disabled={isSyncing}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                <span>{isSyncing ? 'กำลังซิงค์...' : 'ซิงค์ขึ้น Cloud ทุกเครื่อง'}</span>
+              </button>
+            )}
+            {syncConfig && onSaveSyncConfig && (
+              <button
+                type="button"
+                onClick={() => setShowAppsScriptPanel((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  showAppsScriptPanel
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
+                }`}
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                <span>{showAppsScriptPanel ? 'ซ่อนการตั้งค่า Apps Script' : 'อัปเดตโค้ด Apps Script'}</span>
+              </button>
+            )}
+          </div>
+        </div>
       </div>
+
+      {/* Optional Inline Apps Script Configuration & Code Updater */}
+      {showAppsScriptPanel && syncConfig && onSaveSyncConfig && (
+        <div className="bg-slate-50 rounded-2xl border border-slate-200 p-4 sm:p-5">
+          <AppsScriptView
+            syncConfig={syncConfig}
+            onSaveSyncConfig={onSaveSyncConfig}
+            googleUserEmail={googleUserEmail}
+          />
+        </div>
+      )}
 
       {/* Main 2-Column Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

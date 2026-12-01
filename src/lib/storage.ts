@@ -8,6 +8,7 @@ const DELETED_RECORDS_KEY = 'sugar_mill_deleted_record_ids';
 const DELETED_FALLEN_KEY = 'sugar_mill_deleted_fallen_ids';
 const STATION_ITEMS_KEY = 'sugar_mill_station_items_2569_70';
 const STATION_GROUPS_KEY = 'sugar_mill_station_groups_2569_70';
+const STATION_CONFIG_UPDATED_AT_KEY = 'sugar_mill_station_config_updated_at_2569_70';
 
 export function getDeletedRecordIds(): Set<string> {
   try {
@@ -133,13 +134,16 @@ export function loadFallenCaneRecords(): FallenCaneRecord[] {
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
-        // Strip out dummy mock and deleted records
+        // แสดงเฉพาะรายการที่ซิงค์ลง Google Sheet และมีไฟล์ใน Google Drive แล้วเท่านั้น
         const realFallen = parsed.filter(
           (r: FallenCaneRecord) =>
             !r.id.startsWith('fallen-1') &&
             !r.id.startsWith('fallen-2') &&
             r.imageUrl !== SAMPLE_FALLEN_CANE_IMG &&
-            !deletedFallenIds.has(r.id)
+            !deletedFallenIds.has(r.id) &&
+            r.syncedToGoogleSheet === true &&
+            typeof r.imageUrl === 'string' &&
+            r.imageUrl.startsWith('http')
         );
         return realFallen;
       }
@@ -158,7 +162,10 @@ export function saveFallenCaneRecords(records: FallenCaneRecord[]): void {
         !r.id.startsWith('fallen-1') &&
         !r.id.startsWith('fallen-2') &&
         r.imageUrl !== SAMPLE_FALLEN_CANE_IMG &&
-        !deletedFallenIds.has(r.id)
+        !deletedFallenIds.has(r.id) &&
+        r.syncedToGoogleSheet === true &&
+        typeof r.imageUrl === 'string' &&
+        r.imageUrl.startsWith('http')
     );
     localStorage.setItem(FALLEN_CANE_STORAGE_KEY, JSON.stringify(cleanFallen));
   } catch (e) {
@@ -313,11 +320,33 @@ export function saveStationGroups(groups: StationGroup[]): void {
   }
 }
 
+export function loadStationConfigUpdatedAt(): number {
+  try {
+    const raw = localStorage.getItem(STATION_CONFIG_UPDATED_AT_KEY);
+    if (raw) {
+      const num = parseInt(raw, 10);
+      if (!isNaN(num)) return num;
+    }
+  } catch (e) {
+    console.warn('Failed to load station config timestamp', e);
+  }
+  return 0;
+}
+
+export function saveStationConfigUpdatedAt(ts: number): void {
+  try {
+    localStorage.setItem(STATION_CONFIG_UPDATED_AT_KEY, String(ts));
+  } catch (e) {
+    console.warn('Failed to save station config timestamp', e);
+  }
+}
+
 export function resetStationsToDefault(): { stations: StationItem[]; groups: StationGroup[] } {
   const stations = getDefaultStationItems();
   const groups: StationGroup[] = [];
   saveStationItems(stations);
   saveStationGroups(groups);
+  saveStationConfigUpdatedAt(Date.now());
   return { stations, groups };
 }
 

@@ -21,7 +21,11 @@ import {
 } from 'lucide-react';
 import { PhotoModal } from './PhotoModal';
 import { compressImageFile } from '../lib/imageUtils';
-import { getDriveThumbnailUrl, getDriveFallbackUrl } from '../lib/syncSheet';
+import {
+  getDriveThumbnailUrl,
+  getDriveFallbackUrl,
+  extractGoogleDriveFileId,
+} from '../lib/syncSheet';
 
 interface FallenCaneFormProps {
   stations: StationItem[];
@@ -79,6 +83,9 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
     url: string;
   } | null>(null);
 
+  // Track Drive images that return error on both primary & fallback (deleted directly in Google Drive)
+  const [brokenDriveIds, setBrokenDriveIds] = useState<Set<string>>(new Set());
+
   const fallenInputRef = useRef<HTMLInputElement>(null);
 
   // Thai Buddhist Year representation
@@ -86,11 +93,21 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
   const fallenThaiYear = parseInt(fallenYearStr, 10) + 543;
   const formattedFallenThaiDate = toThaiDateFormatted(fallenDate);
 
+  // Only show records actually persisted in Google Sheet & Google Drive
+  const verifiedFallenRecords = useMemo(() => {
+    return fallenCaneRecords.filter(
+      (r) =>
+        r.syncedToGoogleSheet === true &&
+        Boolean(extractGoogleDriveFileId(r.driveUrl || r.imageUrl)) &&
+        !brokenDriveIds.has(r.id)
+    );
+  }, [fallenCaneRecords, brokenDriveIds]);
+
   // Filtered history records by selected date
   const filteredHistoryRecords = useMemo(() => {
-    if (historyFilterDate === 'all') return fallenCaneRecords;
-    return fallenCaneRecords.filter((r) => r.dateStr === historyFilterDate);
-  }, [fallenCaneRecords, historyFilterDate]);
+    if (historyFilterDate === 'all') return verifiedFallenRecords;
+    return verifiedFallenRecords.filter((r) => r.dateStr === historyFilterDate);
+  }, [verifiedFallenRecords, historyFilterDate]);
 
   // Handle image upload & compression
   const handleImageUpload = async (file: File) => {
@@ -464,8 +481,8 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
 
             <span className="text-xs bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-1 rounded-xl font-semibold">
               {historyFilterDate !== 'all'
-                ? `พบ ${filteredHistoryRecords.length} / ${fallenCaneRecords.length} รายการ`
-                : `รวม ${fallenCaneRecords.length} รายการ`}
+                ? `พบ ${filteredHistoryRecords.length} / ${verifiedFallenRecords.length} รายการ`
+                : `รวม ${verifiedFallenRecords.length} รายการ`}
             </span>
           </div>
         </div>
@@ -514,6 +531,13 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
                             const fallback = getDriveFallbackUrl(item.imageUrl);
                             if (fallback && target.src !== fallback) {
                               target.src = fallback;
+                            } else {
+                              setBrokenDriveIds((prev) => {
+                                if (prev.has(item.id)) return prev;
+                                const next = new Set(prev);
+                                next.add(item.id);
+                                return next;
+                              });
                             }
                           }}
                         />
