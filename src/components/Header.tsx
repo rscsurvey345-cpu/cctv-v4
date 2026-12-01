@@ -6,15 +6,13 @@ import {
   ClipboardEdit,
   TableProperties,
   BarChart3,
-  Code2,
   FileSpreadsheet,
-  HardDrive,
   LogOut,
   Sparkles,
-  ShieldCheck,
   CheckCircle2,
   RefreshCw,
   AlertTriangle,
+  Settings,
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -24,6 +22,7 @@ interface HeaderProps {
   isLoggingIn: boolean;
   totalRecords: number;
   fallenCaneCount?: number;
+  stationCount?: number;
   syncStatus: {
     sheetConnected: boolean;
     driveConnected: boolean;
@@ -41,6 +40,7 @@ export const Header: React.FC<HeaderProps> = ({
   isLoggingIn,
   totalRecords,
   fallenCaneCount = 0,
+  stationCount = 43,
   syncStatus,
   onRefreshFromGoogle,
   isRefreshing = false,
@@ -71,7 +71,7 @@ export const Header: React.FC<HeaderProps> = ({
               ปีการผลิต 2569/70
             </span>
             <span className="hidden sm:inline text-emerald-200">|</span>
-            <span className="hidden sm:inline">โรงงานน้ำตาลราชสีมา (43 สถานีขนถ่ายอ้อย)</span>
+            <span className="hidden sm:inline">โรงงานน้ำตาลราชสีมา ({stationCount} สถานีขนถ่ายอ้อย)</span>
           </div>
 
           <div className="flex items-center gap-2">
@@ -133,8 +133,8 @@ export const Header: React.FC<HeaderProps> = ({
                 <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
                   สถานการณ์สถานีขนถ่ายอ้อย
                 </h1>
-                <span className="hidden sm:inline-block text-[11px] bg-emerald-100 text-emerald-800 font-semibold px-2 py-0.5 rounded-md border border-emerald-200">
-                  43 สถานี
+                <span className="hidden sm:inline-block text-[11px] bg-emerald-100 text-emerald-800 font-semibold px-2 py-0.5 rounded-md border border-emerald-200 tabular-nums">
+                  {stationCount} สถานี
                 </span>
               </div>
               <p className="text-xs text-slate-500">
@@ -144,11 +144,11 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* Navigation Tabs */}
-          <nav className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0 scrollbar-none">
+          <nav className="flex items-center flex-wrap gap-1.5 pb-1 md:pb-0">
             <button
               id="tab-record"
               onClick={() => onTabChange('record')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium transition-all whitespace-nowrap ${
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 currentTab === 'record'
                   ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/30'
                   : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-800'
@@ -161,13 +161,13 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               id="tab-fallen-cane"
               onClick={() => onTabChange('fallen-cane')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium transition-all whitespace-nowrap ${
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 currentTab === 'fallen-cane'
                   ? 'bg-amber-600 text-white shadow-sm shadow-amber-600/30'
                   : 'text-slate-600 hover:bg-amber-50 hover:text-amber-800'
               }`}
             >
-              <AlertTriangle className="w-4 h-4 text-amber-500" />
+              <AlertTriangle className={`w-4 h-4 ${currentTab === 'fallen-cane' ? 'text-white' : 'text-amber-500'}`} />
               <span>รายงานอ้อยตกหล่น</span>
               {fallenCaneCount > 0 && (
                 <span
@@ -185,7 +185,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               id="tab-table"
               onClick={() => onTabChange('table')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium transition-all whitespace-nowrap ${
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 currentTab === 'table'
                   ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/30'
                   : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-800'
@@ -207,7 +207,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               id="tab-dashboard"
               onClick={() => onTabChange('dashboard')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium transition-all whitespace-nowrap ${
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 currentTab === 'dashboard'
                   ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/30'
                   : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-800'
@@ -218,22 +218,16 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
 
             <button
-              id="tab-appsscript"
-              onClick={() => onTabChange('appsscript')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium transition-all whitespace-nowrap ${
-                currentTab === 'appsscript'
+              id="tab-settings"
+              onClick={() => onTabChange('settings')}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                currentTab === 'settings'
                   ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/30'
                   : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-800'
               }`}
             >
-              <Code2 className="w-4 h-4" />
-              <span>Google Apps Script</span>
-              {syncStatus.sheetConnected && (
-                <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold border border-emerald-300">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <span>ถาวร</span>
-                </span>
-              )}
+              <Settings className="w-4 h-4" />
+              <span>ตั้งค่าสถานี</span>
             </button>
           </nav>
         </div>

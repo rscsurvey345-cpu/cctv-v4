@@ -1,13 +1,13 @@
-import React, { useState } from 'react';
-import { StationRecord, StatusType } from '../types';
+import React, { useState, useMemo } from 'react';
+import { StationRecord, StatusType, StationItem, StationGroup } from '../types';
 import {
-  STATIONS,
   TIME_SLOTS,
   STATUS_LIST,
   StatusMeta,
   toThaiDateFormatted,
   getCurrentThaiDate,
   normalizeTimeSlot,
+  buildGroupedStationSections,
 } from '../constants/stations';
 import {
   TableProperties,
@@ -34,6 +34,8 @@ import { getDriveThumbnailUrl, getDriveFallbackUrl } from '../lib/syncSheet';
 
 interface RecordTableProps {
   records: StationRecord[];
+  stations: StationItem[];
+  stationGroups: StationGroup[];
   onDeleteRecord: (id: string) => void;
   onUpdateRecord: (updated: StationRecord) => void;
   onSyncAllToGoogle: () => void;
@@ -46,6 +48,8 @@ interface RecordTableProps {
 
 export const RecordTable: React.FC<RecordTableProps> = ({
   records,
+  stations,
+  stationGroups,
   onDeleteRecord,
   onUpdateRecord,
   onSyncAllToGoogle,
@@ -57,9 +61,35 @@ export const RecordTable: React.FC<RecordTableProps> = ({
 }) => {
   const today = getCurrentThaiDate();
 
+  const sortedStations = useMemo(
+    () => [...stations].sort((a, b) => a.order - b.order),
+    [stations]
+  );
+
+  const sortedGroups = useMemo(
+    () => [...stationGroups].sort((a, b) => a.order - b.order),
+    [stationGroups]
+  );
+
+  const groupedSections = useMemo(
+    () => buildGroupedStationSections(sortedStations, sortedGroups),
+    [sortedStations, sortedGroups]
+  );
+
+  const stationGroupMap = useMemo(() => {
+    const groupById = new Map<string, string>(sortedGroups.map((g) => [g.id, g.name]));
+    const map = new Map<string, { groupId: string | null; groupName: string | null }>();
+    sortedStations.forEach((s) => {
+      const gName = s.groupId ? groupById.get(s.groupId) || null : null;
+      map.set(s.name, { groupId: gName ? s.groupId : null, groupName: gName });
+    });
+    return map;
+  }, [sortedStations, sortedGroups]);
+
   // Filters (default to 'all' so all real records from Google Sheet appear immediately)
   const [filterDate, setFilterDate] = useState<string>('all');
   const [filterTimeSlot, setFilterTimeSlot] = useState<string>('all');
+  const [filterGroup, setFilterGroup] = useState<string>('all');
   const [filterStation, setFilterStation] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [onlyExactDateAndTime, setOnlyExactDateAndTime] = useState<boolean>(false);
@@ -88,6 +118,15 @@ export const RecordTable: React.FC<RecordTableProps> = ({
         return false;
       }
       if (filterTimeSlot !== 'all' && normalizeTimeSlot(rec.timeSlot) !== normalizeTimeSlot(filterTimeSlot)) {
+        return false;
+      }
+    }
+
+    if (filterGroup !== 'all') {
+      const info = stationGroupMap.get(rec.stationName);
+      if (filterGroup === 'ungrouped') {
+        if (info?.groupId) return false;
+      } else if (info?.groupId !== filterGroup) {
         return false;
       }
     }
@@ -260,7 +299,11 @@ export const RecordTable: React.FC<RecordTableProps> = ({
         </div>
 
         {/* Filter Controls Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 ${
+            sortedGroups.length > 0 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+          } gap-3.5`}
+        >
           {/* 1. Date Picker */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
@@ -310,6 +353,31 @@ export const RecordTable: React.FC<RecordTableProps> = ({
             </select>
           </div>
 
+          {/* Group Dropdown (when groups exist) */}
+          {sortedGroups.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                กลุ่มสถานี
+              </label>
+              <select
+                value={filterGroup}
+                onChange={(e) => {
+                  setFilterGroup(e.target.value);
+                  setFilterStation('all');
+                }}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:bg-white focus:ring-2 focus:ring-emerald-200 outline-hidden"
+              >
+                <option value="all">-- ทุกกลุ่มสถานี --</option>
+                {sortedGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+                <option value="ungrouped">ยังไม่จัดกลุ่ม</option>
+              </select>
+            </div>
+          )}
+
           {/* 3. Station Dropdown */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
@@ -321,12 +389,22 @@ export const RecordTable: React.FC<RecordTableProps> = ({
               onChange={(e) => setFilterStation(e.target.value)}
               className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:bg-white focus:ring-2 focus:ring-emerald-200 outline-hidden"
             >
-              <option value="all">-- ทั้ง 43 สถานี --</option>
-              {STATIONS.map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
+              <option value="all">-- ทั้ง {sortedStations.length} สถานี --</option>
+              {sortedGroups.length > 0
+                ? groupedSections.map((sec) => (
+                    <optgroup key={sec.groupId || 'ungrouped'} label={sec.groupName}>
+                      {sec.stations.map((st) => (
+                        <option key={st.id} value={st.name}>
+                          {st.order + 1}. {st.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))
+                : sortedStations.map((st) => (
+                    <option key={st.id} value={st.name}>
+                      {st.name}
+                    </option>
+                  ))}
             </select>
           </div>
 
@@ -421,6 +499,11 @@ export const RecordTable: React.FC<RecordTableProps> = ({
                         <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                         <span>{rec.stationName}</span>
                       </div>
+                      {stationGroupMap.get(rec.stationName)?.groupName && (
+                        <div className="text-[11px] font-normal text-slate-500 pl-5 mt-0.5">
+                          {stationGroupMap.get(rec.stationName)?.groupName}
+                        </div>
+                      )}
                     </td>
 
                     {/* Date & Time */}
@@ -668,6 +751,8 @@ export const RecordTable: React.FC<RecordTableProps> = ({
         <EditRecordModal
           isOpen={true}
           record={editingRecord}
+          stations={stations}
+          stationGroups={stationGroups}
           onClose={() => setEditingRecord(null)}
           onSaveEdit={(updated) => {
             onUpdateRecord(updated);

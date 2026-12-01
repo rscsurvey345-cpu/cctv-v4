@@ -1,11 +1,11 @@
-import React, { useState, useRef } from 'react';
-import { StationRecord, StatusType } from '../types';
+import React, { useState, useRef, useMemo } from 'react';
+import { StationRecord, StatusType, StationItem, StationGroup } from '../types';
 import {
-  STATIONS,
   TIME_SLOTS,
   STATUS_LIST,
   THAI_MONTHS,
   toThaiDateFormatted,
+  buildGroupedStationSections,
 } from '../constants/stations';
 import {
   X,
@@ -28,6 +28,8 @@ interface EditRecordModalProps {
   isOpen: boolean;
   onClose: () => void;
   record: StationRecord;
+  stations: StationItem[];
+  stationGroups: StationGroup[];
   onSaveEdit: (updated: StationRecord) => void;
 }
 
@@ -35,12 +37,26 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
   isOpen,
   onClose,
   record,
+  stations,
+  stationGroups,
   onSaveEdit,
 }) => {
   if (!isOpen) return null;
 
   const [stationName, setStationName] = useState(record.stationName);
   const [dateStr, setDateStr] = useState(record.dateStr);
+
+  const sortedStations = useMemo(
+    () => [...stations].sort((a, b) => a.order - b.order),
+    [stations]
+  );
+
+  const groupedSections = useMemo(
+    () => buildGroupedStationSections(sortedStations, stationGroups),
+    [sortedStations, stationGroups]
+  );
+
+  const hasCurrentStationInList = sortedStations.some((s) => s.name === stationName);
   const [timeSlot, setTimeSlot] = useState(record.timeSlot);
   const [statuses, setStatuses] = useState<StatusType[]>(record.statuses);
   const [note, setNote] = useState(record.note || '');
@@ -151,11 +167,24 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
                 onChange={(e) => setStationName(e.target.value)}
                 className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-800"
               >
-                {STATIONS.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
+                {!hasCurrentStationInList && stationName && (
+                  <option value={stationName}>{stationName} (ชื่อเดิม)</option>
+                )}
+                {stationGroups.length > 0
+                  ? groupedSections.map((sec) => (
+                      <optgroup key={sec.groupId || 'ungrouped'} label={sec.groupName}>
+                        {sec.stations.map((st) => (
+                          <option key={st.id} value={st.name}>
+                            {st.order + 1}. {st.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))
+                  : sortedStations.map((st) => (
+                      <option key={st.id} value={st.name}>
+                        {st.name}
+                      </option>
+                    ))}
               </select>
             </div>
 

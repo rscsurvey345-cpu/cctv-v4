@@ -1,4 +1,4 @@
-import { StationRecord, FallenCaneRecord, GoogleSyncConfig } from '../types';
+import { StationRecord, FallenCaneRecord, GoogleSyncConfig, StationItem, StationGroup } from '../types';
 import { getCurrentThaiDate, STATIONS, TIME_SLOTS } from '../constants/stations';
 
 const STORAGE_KEY = 'sugar_mill_records_2569_70';
@@ -6,6 +6,8 @@ const FALLEN_CANE_STORAGE_KEY = 'sugar_mill_fallen_cane_2569_70';
 const SYNC_CONFIG_KEY = 'sugar_mill_sync_config';
 const DELETED_RECORDS_KEY = 'sugar_mill_deleted_record_ids';
 const DELETED_FALLEN_KEY = 'sugar_mill_deleted_fallen_ids';
+const STATION_ITEMS_KEY = 'sugar_mill_station_items_2569_70';
+const STATION_GROUPS_KEY = 'sugar_mill_station_groups_2569_70';
 
 export function getDeletedRecordIds(): Set<string> {
   try {
@@ -226,3 +228,96 @@ export function resetSyncConfigToPermanentDefault(): GoogleSyncConfig {
   saveSyncConfig(defaultConfig);
   return defaultConfig;
 }
+
+export function getDefaultStationItems(): StationItem[] {
+  return STATIONS.map((name, idx) => ({
+    id: `ST-${idx + 1}`,
+    name,
+    groupId: null,
+    order: idx,
+  }));
+}
+
+export function loadStationItems(): StationItem[] {
+  try {
+    const raw = localStorage.getItem(STATION_ITEMS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed
+          .filter((item: any) => item && typeof item.name === 'string' && item.name.trim())
+          .map((item: any, idx: number) => ({
+            id: String(item.id || `ST-${idx + 1}`),
+            name: String(item.name).trim(),
+            groupId: item.groupId ? String(item.groupId) : null,
+            order: typeof item.order === 'number' ? item.order : idx,
+          }))
+          .sort((a, b) => a.order - b.order)
+          .map((item, idx) => ({ ...item, order: idx }));
+      }
+    }
+  } catch (e) {
+    console.warn('Failed to load station items from localStorage', e);
+  }
+  const defaults = getDefaultStationItems();
+  saveStationItems(defaults);
+  return defaults;
+}
+
+export function saveStationItems(items: StationItem[]): void {
+  try {
+    const normalized = items.map((item, idx) => ({
+      ...item,
+      name: item.name.trim(),
+      order: idx,
+    }));
+    localStorage.setItem(STATION_ITEMS_KEY, JSON.stringify(normalized));
+  } catch (e) {
+    console.error('Failed to save station items to localStorage', e);
+  }
+}
+
+export function loadStationGroups(): StationGroup[] {
+  try {
+    const raw = localStorage.getItem(STATION_GROUPS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((g: any) => g && typeof g.name === 'string' && g.name.trim())
+          .map((g: any, idx: number) => ({
+            id: String(g.id || `GRP-${idx + 1}`),
+            name: String(g.name).trim(),
+            order: typeof g.order === 'number' ? g.order : idx,
+          }))
+          .sort((a, b) => a.order - b.order)
+          .map((g, idx) => ({ ...g, order: idx }));
+      }
+    }
+  } catch (e) {
+    console.warn('Failed to load station groups from localStorage', e);
+  }
+  return [];
+}
+
+export function saveStationGroups(groups: StationGroup[]): void {
+  try {
+    const normalized = groups.map((g, idx) => ({
+      ...g,
+      name: g.name.trim(),
+      order: idx,
+    }));
+    localStorage.setItem(STATION_GROUPS_KEY, JSON.stringify(normalized));
+  } catch (e) {
+    console.error('Failed to save station groups to localStorage', e);
+  }
+}
+
+export function resetStationsToDefault(): { stations: StationItem[]; groups: StationGroup[] } {
+  const stations = getDefaultStationItems();
+  const groups: StationGroup[] = [];
+  saveStationItems(stations);
+  saveStationGroups(groups);
+  return { stations, groups };
+}
+

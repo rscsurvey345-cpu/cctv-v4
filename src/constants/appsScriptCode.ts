@@ -36,6 +36,7 @@ const SPREADSHEET_ID = "1sWtO4fwScHbvDmu0PrGhFn3__k4QIBjlvDe70Rdokjw";
 const TAB_NAME = "ข้อมูลสถานการณ์ขนถ่าย";
 const FALLEN_CANE_TAB_NAME = "รายงานอ้อยตกหล่น";
 const FALLEN_CANE_FOLDER_NAME = "อ้อยตกหล่น2569/70";
+const STATION_CONFIG_TAB_NAME = "ตั้งค่าสถานีขนถ่าย";
 
 // ฟังก์ชันดึง Google Sheet
 function getSpreadsheet() {
@@ -105,6 +106,22 @@ function getOrCreateFallenCaneSheet(spreadsheet) {
     sheet.appendRow(headers);
     const headerRange = sheet.getRange(1, 1, 1, headers.length);
     headerRange.setBackground("#b45309"); // Amber Dark
+    headerRange.setFontColor("#ffffff");
+    headerRange.setFontWeight("bold");
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+// ฟังก์ชันสร้างหรือดึงแท็บ "ตั้งค่าสถานีขนถ่าย"
+function getOrCreateStationConfigSheet(spreadsheet) {
+  let sheet = spreadsheet.getSheetByName(STATION_CONFIG_TAB_NAME);
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(STATION_CONFIG_TAB_NAME);
+    const headers = ["คีย์ตั้งค่า", "ข้อมูล JSON", "อัปเดตล่าสุด"];
+    sheet.appendRow(headers);
+    const headerRange = sheet.getRange(1, 1, 1, headers.length);
+    headerRange.setBackground("#0f766e");
     headerRange.setFontColor("#ffffff");
     headerRange.setFontWeight("bold");
     sheet.setFrozenRows(1);
@@ -366,6 +383,35 @@ function doPost(e) {
         message: "รายงานถูกลบไปแล้วหรือไม่มีในระบบ"
       })).setMimeType(ContentService.MimeType.JSON);
     }
+
+    // 6. บันทึกการตั้งค่าสถานีขนถ่าย (Save Station Config)
+    if (action === "saveStationConfig") {
+      const cfgSheet = getOrCreateStationConfigSheet(spreadsheet);
+      const cfgPayload = postData.record || postData.config || {};
+      const jsonStr = JSON.stringify({
+        stations: cfgPayload.stations || [],
+        groups: cfgPayload.groups || [],
+        updatedAt: cfgPayload.updatedAt || Date.now()
+      });
+      const data = cfgSheet.getDataRange().getValues();
+      let foundRow = -1;
+      for (let i = 1; i < data.length; i++) {
+        if (String(data[i][0]).trim() === "station_config_v1") {
+          foundRow = i + 1;
+          break;
+        }
+      }
+      const nowStr = new Date().toLocaleString("th-TH");
+      if (foundRow > 0) {
+        cfgSheet.getRange(foundRow, 2, 1, 2).setValues([[jsonStr, nowStr]]);
+      } else {
+        cfgSheet.appendRow(["station_config_v1", jsonStr, nowStr]);
+      }
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        message: "บันทึกการตั้งค่าสถานีขนถ่ายเรียบร้อย"
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
     
     return ContentService.createTextOutput(JSON.stringify({
       status: "error",
@@ -415,6 +461,21 @@ function doGet(e) {
       fallenRows.push(row);
     }
     
+    // 3. Station Config (if available)
+    let stationConfig = null;
+    const cfgSheet = spreadsheet.getSheetByName(STATION_CONFIG_TAB_NAME);
+    if (cfgSheet) {
+      const cfgData = cfgSheet.getDataRange().getValues();
+      for (let i = 1; i < cfgData.length; i++) {
+        if (String(cfgData[i][0]).trim() === "station_config_v1" && cfgData[i][1]) {
+          try {
+            stationConfig = JSON.parse(cfgData[i][1]);
+          } catch (parseErr) {}
+          break;
+        }
+      }
+    }
+    
     return ContentService.createTextOutput(JSON.stringify({
       status: "success",
       message: "ระบบเชื่อมต่อ Google Sheet และ Google Drive สำเร็จ",
@@ -425,7 +486,8 @@ function doGet(e) {
       totalRecords: rows.length,
       data: rows,
       totalFallenCaneRecords: fallenRows.length,
-      fallenCaneData: fallenRows
+      fallenCaneData: fallenRows,
+      stationConfig: stationConfig
     })).setMimeType(ContentService.MimeType.JSON);
     
   } catch (error) {

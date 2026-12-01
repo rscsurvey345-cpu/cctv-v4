@@ -1,9 +1,15 @@
 import React, { useState, useMemo } from 'react';
-import { StationRecord, StatusType, DashboardSummaryPeriod, FallenCaneRecord } from '../types';
+import {
+  StationRecord,
+  StatusType,
+  DashboardSummaryPeriod,
+  FallenCaneRecord,
+  StationItem,
+  StationGroup,
+} from '../types';
 import {
   STATUS_LIST,
   TIME_SLOTS,
-  STATIONS,
   THAI_MONTHS,
   toThaiDateFormatted,
   getCurrentThaiDate,
@@ -50,22 +56,47 @@ import { getDriveThumbnailUrl, getDriveFallbackUrl } from '../lib/syncSheet';
 
 interface DashboardProps {
   records: StationRecord[];
+  stations: StationItem[];
+  stationGroups: StationGroup[];
   fallenCaneRecords?: FallenCaneRecord[];
   onDeleteFallenCane?: (id: string) => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
   records,
+  stations,
+  stationGroups,
   fallenCaneRecords = [],
   onDeleteFallenCane,
 }) => {
   const today = getCurrentThaiDate();
+
+  const sortedStations = useMemo(
+    () => [...stations].sort((a, b) => a.order - b.order),
+    [stations]
+  );
+
+  const sortedGroups = useMemo(
+    () => [...stationGroups].sort((a, b) => a.order - b.order),
+    [stationGroups]
+  );
+
+  const stationGroupMap = useMemo(() => {
+    const groupById = new Map<string, string>(sortedGroups.map((g) => [g.id, g.name]));
+    const map = new Map<string, { groupId: string | null; groupName: string | null }>();
+    sortedStations.forEach((s) => {
+      const gName = s.groupId ? groupById.get(s.groupId) || null : null;
+      map.set(s.name, { groupId: gName ? s.groupId : null, groupName: gName });
+    });
+    return map;
+  }, [sortedStations, sortedGroups]);
 
   // Summary Period dropdown
   const [period, setPeriod] = useState<DashboardSummaryPeriod>('daily');
   const [selectedDate, setSelectedDate] = useState<string>(today.dateStr);
   const [selectedHourSlot, setSelectedHourSlot] = useState<string>(getCurrentTimeSlot());
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth());
+  const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('all');
 
   // Photo modal state for fallen cane or station images
   const [activePhotoModal, setActivePhotoModal] = useState<{
@@ -83,8 +114,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
     return fallenCaneRecords.filter((r) => r.dateStr === fallenFilterDate);
   }, [fallenCaneRecords, fallenFilterDate]);
 
-  // Filter records based on selected period
-  const filteredRecords = useMemo(() => {
+  // Filter records based on selected period (before group filter, for group breakdown)
+  const periodRecords = useMemo(() => {
     if (period === 'all') {
       return records;
     }
@@ -106,6 +137,72 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
     return records;
   }, [records, period, selectedDate, selectedHourSlot, selectedMonth]);
+
+  // Apply group filter if selected
+  const filteredRecords = useMemo(() => {
+    if (selectedGroupFilter === 'all' || sortedGroups.length === 0) {
+      return periodRecords;
+    }
+    return periodRecords.filter((r) => {
+      const info = stationGroupMap.get(r.stationName);
+      if (selectedGroupFilter === 'ungrouped') {
+        return !info?.groupId;
+      }
+      return info?.groupId === selectedGroupFilter;
+    });
+  }, [periodRecords, selectedGroupFilter, sortedGroups.length, stationGroupMap]);
+
+  // Group breakdown stats (when groups are configured)
+  const groupStats = useMemo(() => {
+    if (sortedGroups.length === 0) return [];
+    const buckets: Array<{
+      id: string;
+      name: string;
+      stationCount: number;
+      total: number;
+      normal: number;
+      issues: number;
+    }> = sortedGroups.map((g) => ({
+      id: g.id,
+      name: g.name,
+      stationCount: sortedStations.filter((s) => s.groupId === g.id).length,
+      total: 0,
+      normal: 0,
+      issues: 0,
+    }));
+
+    const validGroupIds = new Set(sortedGroups.map((g) => g.id));
+    const ungroupedStationsCount = sortedStations.filter(
+      (s) => !s.groupId || !validGroupIds.has(s.groupId)
+    ).length;
+
+    const ungroupedBucket = {
+      id: 'ungrouped',
+      name: 'สถานีทั่วไป (ยังไม่จัดกลุ่ม)',
+      stationCount: ungroupedStationsCount,
+      total: 0,
+      normal: 0,
+      issues: 0,
+    };
+
+    const bucketById = new Map(buckets.map((b) => [b.id, b]));
+
+    periodRecords.forEach((r) => {
+      const info = stationGroupMap.get(r.stationName);
+      const target = info?.groupId ? bucketById.get(info.groupId) || ungroupedBucket : ungroupedBucket;
+      target.total++;
+      if (r.statuses.includes('ปกติ')) target.normal++;
+      if (r.statuses.some((s) => ['หยุดรอรถ', 'หยุดรออ้อย', 'หยุดไม่ทราบสาเหตุ'].includes(s))) {
+        target.issues++;
+      }
+    });
+
+    const result = [...buckets];
+    if (ungroupedBucket.stationCount > 0 || ungroupedBucket.total > 0) {
+      result.push(ungroupedBucket);
+    }
+    return result;
+  }, [sortedGroups, sortedStations, periodRecords, stationGroupMap]);
 
   // Aggregate Status counts for Pie Chart
   const pieData = useMemo(() => {
@@ -335,7 +432,28 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
           {period === 'all' && (
             <div className="text-xs text-emerald-800 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 font-medium">
-              แสดงข้อมูลสถิติรวมของทุกสถานี (ทั้งหมด 43 สถานี) ตลอดฤดูการผลิต 2569/70
+              แสดงข้อมูลสถิติรวมของทุกสถานี (ทั้งหมด {sortedStations.length} สถานี) ตลอดฤดูการผลิต 2569/70
+            </div>
+          )}
+
+          {/* Optional Group Filter when groups are configured */}
+          {sortedGroups.length > 0 && (
+            <div className="flex items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
+              <Layers className="w-4 h-4 text-emerald-600" />
+              <span className="text-slate-600">กลุ่มสถานี:</span>
+              <select
+                value={selectedGroupFilter}
+                onChange={(e) => setSelectedGroupFilter(e.target.value)}
+                className="bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs text-slate-800 outline-hidden font-medium"
+              >
+                <option value="all">ทุกกลุ่ม ({sortedStations.length} สถานี)</option>
+                {sortedGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+                <option value="ungrouped">ยังไม่จัดกลุ่ม</option>
+              </select>
             </div>
           )}
         </div>
@@ -351,8 +469,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <Layers className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">{totalCount}</div>
-          <p className="text-[11px] text-slate-400 mt-0.5">จาก 43 สถานีขนถ่าย</p>
+          <div className="mt-2 text-2xl font-bold text-slate-900 tabular-nums">{totalCount}</div>
+          <p className="text-[11px] text-slate-400 mt-0.5">จาก {sortedStations.length} สถานีขนถ่าย</p>
         </div>
 
         {/* Card 2: Normal Rate */}
@@ -586,9 +704,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   const rate = item.total > 0 ? Math.round((item.normal / item.total) * 100) : 0;
                   return (
                     <tr key={item.name} className="hover:bg-slate-50/50">
-                      <td className="py-2.5 px-4 font-semibold text-slate-800 flex items-center gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-emerald-600" />
-                        {item.name}
+                      <td className="py-2.5 px-4 font-semibold text-slate-800">
+                        <div className="flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>{item.name}</span>
+                        </div>
+                        {stationGroupMap.get(item.name)?.groupName && (
+                          <div className="text-[11px] font-normal text-slate-500 pl-5 mt-0.5">
+                            {stationGroupMap.get(item.name)?.groupName}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-4 text-center font-medium">{item.total}</td>
                       <td className="py-2.5 px-4 text-center text-emerald-700 font-medium">
@@ -629,6 +754,78 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         )}
       </div>
+
+      {/* Group Summary Breakdown (shown when user has created station groups) */}
+      {groupStats.length > 0 && (
+        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-2xs space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-emerald-600" />
+              <h3 className="text-sm font-bold text-slate-900">
+                สรุปสถานการณ์แยกตามกลุ่มสถานีขนถ่าย
+              </h3>
+            </div>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {sortedGroups.length} กลุ่ม
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            {groupStats.map((g) => {
+              const rate = g.total > 0 ? Math.round((g.normal / g.total) * 100) : 0;
+              return (
+                <div
+                  key={g.id}
+                  onClick={() => setSelectedGroupFilter(g.id)}
+                  className={`rounded-xl border p-4 cursor-pointer transition-colors ${
+                    selectedGroupFilter === g.id
+                      ? 'border-emerald-500 bg-emerald-50/40'
+                      : 'border-slate-200 hover:border-emerald-300 bg-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-semibold text-sm text-slate-900 truncate">{g.name}</div>
+                    <span className="text-xs text-slate-500 tabular-nums shrink-0">
+                      {g.stationCount} สถานี
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 mt-3 text-xs">
+                    <div>
+                      <div className="text-slate-400 text-[11px]">รายงาน</div>
+                      <div className="font-bold text-slate-800 tabular-nums">{g.total}</div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400 text-[11px]">ปกติ</div>
+                      <div className="font-bold text-emerald-700 tabular-nums">{g.normal}</div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400 text-[11px]">หยุดรอ</div>
+                      <div className="font-bold text-orange-600 tabular-nums">{g.issues}</div>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center gap-2">
+                    <div className="flex-1 bg-slate-200 rounded-full h-1.5 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          rate >= 70
+                            ? 'bg-emerald-500'
+                            : rate >= 40
+                            ? 'bg-amber-500'
+                            : 'bg-rose-500'
+                        }`}
+                        style={{ width: `${rate}%` }}
+                      />
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-600 w-9 text-right tabular-nums">
+                      {rate}%
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Bottom Section: Fallen Sugarcane Summary Table (สรุปรายงานอ้อยตกหล่น) */}
       <div className="bg-white rounded-2xl p-6 border-2 border-amber-200 shadow-xs space-y-5">
@@ -682,7 +879,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div className="text-xl font-bold text-amber-950 mt-1">
               {new Set(filteredFallenCaneRecords.map((r) => r.stationName)).size} สถานี
             </div>
-            <span className="text-[10px] text-amber-700">จากทั้งหมด 43 สถานีขนถ่าย</span>
+            <span className="text-[10px] text-amber-700">จากทั้งหมด {sortedStations.length} สถานีขนถ่าย</span>
           </div>
 
           <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3">
@@ -702,7 +899,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <tr>
                   <th className="py-3 px-3 text-center w-12">ลำดับ</th>
                   <th className="py-3 px-4 min-w-[130px]">วันที่บันทึก (พ.ศ.)</th>
-                  <th className="py-3 px-4 min-w-[180px]">สถานีขนถ่าย (จาก 43 จุด)</th>
+                  <th className="py-3 px-4 min-w-[180px]">สถานีขนถ่าย (จาก {sortedStations.length} จุด)</th>
                   <th className="py-3 px-4 text-center min-w-[220px]">
                     รูปภาพอ้อยตกหล่น
                   </th>

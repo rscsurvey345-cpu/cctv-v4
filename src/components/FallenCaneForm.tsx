@@ -1,10 +1,10 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
-  STATIONS,
   getCurrentThaiDate,
   toThaiDateFormatted,
+  buildGroupedStationSections,
 } from '../constants/stations';
-import { FallenCaneRecord } from '../types';
+import { FallenCaneRecord, StationItem, StationGroup } from '../types';
 import {
   Camera,
   Upload,
@@ -24,6 +24,8 @@ import { compressImageFile } from '../lib/imageUtils';
 import { getDriveThumbnailUrl, getDriveFallbackUrl } from '../lib/syncSheet';
 
 interface FallenCaneFormProps {
+  stations: StationItem[];
+  stationGroups: StationGroup[];
   onSaveFallenCane: (record: Omit<FallenCaneRecord, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onDeleteFallenCane?: (id: string) => void;
   fallenCaneRecords?: FallenCaneRecord[];
@@ -32,6 +34,8 @@ interface FallenCaneFormProps {
 }
 
 export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
+  stations,
+  stationGroups,
   onSaveFallenCane,
   onDeleteFallenCane,
   fallenCaneRecords = [],
@@ -40,8 +44,24 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
 }) => {
   const initialDate = getCurrentThaiDate();
 
+  const sortedStations = useMemo(
+    () => [...stations].sort((a, b) => a.order - b.order),
+    [stations]
+  );
+
+  const groupedSections = useMemo(
+    () => buildGroupedStationSections(sortedStations, stationGroups),
+    [sortedStations, stationGroups]
+  );
+
   // Form states
-  const [fallenStation, setFallenStation] = useState<string>(STATIONS[0]);
+  const [fallenStation, setFallenStation] = useState<string>(sortedStations[0]?.name || '');
+
+  useEffect(() => {
+    if (sortedStations.length > 0 && !sortedStations.some((s) => s.name === fallenStation)) {
+      setFallenStation(sortedStations[0].name);
+    }
+  }, [sortedStations, fallenStation]);
   const [fallenDate, setFallenDate] = useState<string>(initialDate.dateStr);
   const [historyFilterDate, setHistoryFilterDate] = useState<string>('all');
   const [fallenImage, setFallenImage] = useState<{
@@ -186,7 +206,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
           <div className="space-y-1.5">
             <label htmlFor="station-select" className="block text-xs font-semibold text-slate-700 flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-amber-600" />
-              <span>เลือกสถานีขนถ่าย (ทั้งหมด 43 สถานี)</span>
+              <span>เลือกสถานีขนถ่าย (ทั้งหมด {sortedStations.length} สถานี)</span>
               <span className="text-rose-500">*</span>
             </label>
             <div className="relative">
@@ -196,11 +216,21 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
                 onChange={(e) => setFallenStation(e.target.value)}
                 className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-800 font-medium focus:bg-white focus:border-amber-500 focus:ring-2 focus:ring-amber-200 outline-hidden transition-all"
               >
-                {STATIONS.map((st, idx) => (
-                  <option key={st} value={st}>
-                    {idx + 1}. {st}
-                  </option>
-                ))}
+                {stationGroups.length > 0
+                  ? groupedSections.map((sec) => (
+                      <optgroup key={sec.groupId || 'ungrouped'} label={sec.groupName}>
+                        {sec.stations.map((st) => (
+                          <option key={st.id} value={st.name}>
+                            {st.order + 1}. {st.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))
+                  : sortedStations.map((st, idx) => (
+                      <option key={st.id} value={st.name}>
+                        {idx + 1}. {st.name}
+                      </option>
+                    ))}
               </select>
             </div>
             <p className="text-[11px] text-slate-400">

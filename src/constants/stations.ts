@@ -1,4 +1,4 @@
-import { StatusType } from '../types';
+import { StatusType, StationGroup, StationItem } from '../types';
 
 export const STATIONS: string[] = [
   'เครนขามสะแกแสง1',
@@ -228,3 +228,53 @@ export function getCurrentTimeSlot(): string {
   return found || TIME_SLOTS[0];
 }
 
+export interface GroupedStationSection {
+  groupId: string | null;
+  groupName: string;
+  stations: StationItem[];
+}
+
+export function buildGroupedStationSections(
+  stations: StationItem[],
+  groups: StationGroup[]
+): GroupedStationSection[] {
+  const sortedStations = [...stations].sort((a, b) => a.order - b.order);
+  const sortedGroups = [...groups].sort((a, b) => a.order - b.order);
+
+  if (sortedGroups.length === 0) {
+    return [
+      {
+        groupId: null,
+        groupName: 'สถานีขนถ่ายทั้งหมด',
+        stations: sortedStations,
+      },
+    ];
+  }
+
+  const groupIdsSet = new Set(sortedGroups.map((g) => g.id));
+  const sections: GroupedStationSection[] = [];
+
+  for (const grp of sortedGroups) {
+    const members = sortedStations.filter((s) => s.groupId === grp.id);
+    if (members.length > 0) {
+      sections.push({
+        groupId: grp.id,
+        groupName: grp.name,
+        stations: members,
+      });
+    }
+  }
+
+  const ungrouped = sortedStations.filter(
+    (s) => !s.groupId || !groupIdsSet.has(s.groupId)
+  );
+  if (ungrouped.length > 0) {
+    sections.push({
+      groupId: null,
+      groupName: 'สถานีทั่วไป (ยังไม่จัดกลุ่ม)',
+      stations: ungrouped,
+    });
+  }
+
+  return sections;
+}

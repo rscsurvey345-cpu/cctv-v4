@@ -1,4 +1,4 @@
-import { StationRecord, StatusType, FallenCaneRecord } from '../types';
+import { StationRecord, StatusType, FallenCaneRecord, StationItem, StationGroup } from '../types';
 import { THAI_SHORT_MONTHS } from '../constants/stations';
 import {
   DEFAULT_SCRIPT_WEBHOOK_URL,
@@ -211,6 +211,11 @@ export interface FetchSheetResult {
   total: number;
   fallenCaneRecords: FallenCaneRecord[];
   totalFallenCane: number;
+  stationConfig?: {
+    stations: StationItem[];
+    groups: StationGroup[];
+    updatedAt?: number;
+  };
   message?: string;
   sheetUrl?: string;
   driveFolderUrl?: string;
@@ -272,12 +277,28 @@ export async function fetchRecordsFromGoogleSheet(
             .reverse()
         : [];
 
+      let parsedStationConfig:
+        | { stations: StationItem[]; groups: StationGroup[]; updatedAt?: number }
+        | undefined = undefined;
+      if (
+        json.stationConfig &&
+        Array.isArray(json.stationConfig.stations) &&
+        json.stationConfig.stations.length > 0
+      ) {
+        parsedStationConfig = {
+          stations: json.stationConfig.stations,
+          groups: Array.isArray(json.stationConfig.groups) ? json.stationConfig.groups : [],
+          updatedAt: json.stationConfig.updatedAt,
+        };
+      }
+
       return {
         success: true,
         records: parsedRecords,
         total: parsedRecords.length,
         fallenCaneRecords: parsedFallenCane,
         totalFallenCane: parsedFallenCane.length,
+        stationConfig: parsedStationConfig,
         message: 'ดึงข้อมูลสำเร็จ',
         sheetUrl: json.sheetUrl || `https://docs.google.com/spreadsheets/d/${TARGET_SPREADSHEET_ID}/edit`,
         driveFolderUrl: json.driveFolderUrl,

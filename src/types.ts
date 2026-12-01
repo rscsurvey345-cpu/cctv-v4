@@ -48,6 +48,19 @@ export interface FallenCaneRecord {
   syncedToGoogleSheet?: boolean;
 }
 
+export interface StationGroup {
+  id: string;
+  name: string;
+  order: number;
+}
+
+export interface StationItem {
+  id: string;
+  name: string;
+  groupId: string | null;
+  order: number;
+}
+
 export interface GoogleSyncConfig {
   spreadsheetId?: string;
   spreadsheetName?: string;

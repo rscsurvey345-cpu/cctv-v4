@@ -1,6 +1,5 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
-  STATIONS,
   TIME_SLOTS,
   STATUS_LIST,
   StatusMeta,
@@ -8,8 +7,9 @@ import {
   getCurrentThaiDate,
   getCurrentTimeSlot,
   toThaiDateFormatted,
+  buildGroupedStationSections,
 } from '../constants/stations';
-import { StationRecord, StatusType } from '../types';
+import { StationRecord, StatusType, StationItem, StationGroup } from '../types';
 import {
   Scale,
   Construction,
@@ -29,26 +29,46 @@ import { PhotoModal } from './PhotoModal';
 import { compressImageFile } from '../lib/imageUtils';
 
 interface RecordFormProps {
+  stations: StationItem[];
+  stationGroups: StationGroup[];
   onSaveRecord: (record: Omit<StationRecord, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   isSyncing: boolean;
   userEmail?: string | null;
 }
 
 export const RecordForm: React.FC<RecordFormProps> = ({
+  stations,
+  stationGroups,
   onSaveRecord,
   isSyncing,
   userEmail,
 }) => {
   const initialDate = getCurrentThaiDate();
 
+  const sortedStations = useMemo(
+    () => [...stations].sort((a, b) => a.order - b.order),
+    [stations]
+  );
+
+  const groupedSections = useMemo(
+    () => buildGroupedStationSections(sortedStations, stationGroups),
+    [sortedStations, stationGroups]
+  );
+
   // Form states
-  const [selectedStation, setSelectedStation] = useState<string>(STATIONS[0]);
-  const [stationSearch, setStationSearch] = useState<string>('');
+  const [selectedStation, setSelectedStation] = useState<string>(sortedStations[0]?.name || '');
   const [selectedDate, setSelectedDate] = useState<string>(initialDate.dateStr);
   const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>(getCurrentTimeSlot());
   const [selectedStatuses, setSelectedStatuses] = useState<StatusType[]>(['ปกติ']);
   const [note, setNote] = useState<string>('');
   const [recordedBy, setRecordedBy] = useState<string>(userEmail ? userEmail.split('@')[0] : 'เจ้าหน้าที่ขนถ่าย');
+
+  // Keep selectedStation valid when stations list changes
+  useEffect(() => {
+    if (sortedStations.length > 0 && !sortedStations.some((s) => s.name === selectedStation)) {
+      setSelectedStation(sortedStations[0].name);
+    }
+  }, [sortedStations, selectedStation]);
 
   // Photo states (Station record)
   const [scaleImage, setScaleImage] = useState<{
@@ -71,11 +91,6 @@ export const RecordForm: React.FC<RecordFormProps> = ({
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
   const scaleInputRef = useRef<HTMLInputElement>(null);
   const craneInputRef = useRef<HTMLInputElement>(null);
-
-  // Filter stations by search term
-  const filteredStations = STATIONS.filter((st) =>
-    st.toLowerCase().includes(stationSearch.toLowerCase())
-  );
 
   // Status toggle handler (multiple select allowed)
   const toggleStatus = (statusVal: StatusType) => {
@@ -231,7 +246,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
             {/* Station Dropdown */}
             <div className="space-y-1.5">
               <label htmlFor="station-select" className="block text-xs font-semibold text-slate-700">
-                สถานีขนถ่าย (ทั้งหมด 43 สถานี) <span className="text-rose-500">*</span>
+                สถานีขนถ่าย (ทั้งหมด {sortedStations.length} สถานี) <span className="text-rose-500">*</span>
               </label>
               <div className="relative">
                 <select
@@ -240,15 +255,30 @@ export const RecordForm: React.FC<RecordFormProps> = ({
                   onChange={(e) => setSelectedStation(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-800 font-medium focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 outline-hidden transition-all"
                 >
-                  {STATIONS.map((st, idx) => (
-                    <option key={st} value={st}>
-                      {idx + 1}. {st}
-                    </option>
-                  ))}
+                  {stationGroups.length > 0 ? (
+                    groupedSections.map((section) => (
+                      <optgroup key={section.groupId || 'ungrouped'} label={section.groupName}>
+                        {section.stations.map((st) => {
+                          const globalIndex = sortedStations.findIndex((x) => x.id === st.id);
+                          return (
+                            <option key={st.id} value={st.name}>
+                              {globalIndex + 1}. {st.name}
+                            </option>
+                          );
+                        })}
+                      </optgroup>
+                    ))
+                  ) : (
+                    sortedStations.map((st, idx) => (
+                      <option key={st.id} value={st.name}>
+                        {idx + 1}. {st.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
               <p className="text-[11px] text-slate-400">
-                เลือกจากสถานีขนถ่ายอ้อยเครนทั้ง 43 จุด
+                เลือกจากสถานีขนถ่ายอ้อยทั้งหมด {sortedStations.length} จุด
               </p>
             </div>
 

@@ -1,5 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { StationRecord, FallenCaneRecord, ViewTab, GoogleSyncConfig } from './types';
+import {
+  StationRecord,
+  FallenCaneRecord,
+  ViewTab,
+  GoogleSyncConfig,
+  StationItem,
+  StationGroup,
+} from './types';
 import {
   loadRecords,
   saveRecords,
@@ -9,6 +16,11 @@ import {
   saveSyncConfig,
   addDeletedRecordId,
   addDeletedFallenCaneId,
+  loadStationItems,
+  saveStationItems,
+  loadStationGroups,
+  saveStationGroups,
+  resetStationsToDefault,
   DEFAULT_SCRIPT_WEBHOOK_URL,
   TARGET_SPREADSHEET_ID,
 } from './lib/storage';
@@ -22,6 +34,7 @@ import { RecordForm } from './components/RecordForm';
 import { FallenCaneForm } from './components/FallenCaneForm';
 import { RecordTable } from './components/RecordTable';
 import { Dashboard } from './components/Dashboard';
+import { StationSettings } from './components/StationSettings';
 import { AppsScriptView } from './components/AppsScriptView';
 import { initAuth, googleSignIn, getAccessToken } from './lib/firebase';
 import {
@@ -43,6 +56,8 @@ export default function App() {
   const [currentTab, setCurrentTab] = useState<ViewTab>('record');
   const [records, setRecords] = useState<StationRecord[]>([]);
   const [fallenCaneRecords, setFallenCaneRecords] = useState<FallenCaneRecord[]>([]);
+  const [stations, setStations] = useState<StationItem[]>(() => loadStationItems());
+  const [stationGroups, setStationGroups] = useState<StationGroup[]>(() => loadStationGroups());
   const [syncConfig, setSyncConfig] = useState<GoogleSyncConfig>({ autoSync: true });
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
@@ -87,6 +102,21 @@ export default function App() {
               saveFallenCaneRecords(mergedFallen);
               return mergedFallen;
             });
+          }
+
+          if (res.stationConfig && Array.isArray(res.stationConfig.stations) && res.stationConfig.stations.length > 0) {
+            const normalizedStations = [...res.stationConfig.stations]
+              .sort((a, b) => a.order - b.order)
+              .map((s, idx) => ({ ...s, order: idx }));
+            const normalizedGroups = Array.isArray(res.stationConfig.groups)
+              ? [...res.stationConfig.groups]
+                  .sort((a, b) => a.order - b.order)
+                  .map((g, idx) => ({ ...g, order: idx }))
+              : [];
+            setStations(normalizedStations);
+            saveStationItems(normalizedStations);
+            setStationGroups(normalizedGroups);
+            saveStationGroups(normalizedGroups);
           }
 
           // If signed in with Google, also check Google Sheets API directly for fallen cane
@@ -138,6 +168,8 @@ export default function App() {
     setRecords(loaded);
     const loadedFallen = loadFallenCaneRecords();
     setFallenCaneRecords(loadedFallen);
+    setStations(loadStationItems());
+    setStationGroups(loadStationGroups());
     const loadedConfig = loadSyncConfig();
     setSyncConfig(loadedConfig);
 
@@ -608,6 +640,94 @@ export default function App() {
     showNotification('บันทึกการตั้งค่าการเชื่อมต่อแล้ว');
   };
 
+  // Update stations & groups configuration
+  const handleUpdateStationConfig = async (
+    nextStations: StationItem[],
+    nextGroups: StationGroup[],
+    renameInfo?: { oldName: string; newName: string; updateRecords: boolean }
+  ) => {
+    const normalizedStations = nextStations.map((s, idx) => ({ ...s, order: idx }));
+    const normalizedGroups = nextGroups.map((g, idx) => ({ ...g, order: idx }));
+
+    setStations(normalizedStations);
+    saveStationItems(normalizedStations);
+    setStationGroups(normalizedGroups);
+    saveStationGroups(normalizedGroups);
+
+    const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
+
+    if (renameInfo?.updateRecords && renameInfo.oldName !== renameInfo.newName) {
+      const updatedRecordsList: StationRecord[] = [];
+      setRecords((prev) => {
+        const next = prev.map((r) => {
+          if (r.stationName === renameInfo.oldName) {
+            const updatedRec = {
+              ...r,
+              stationName: renameInfo.newName,
+              updatedAt: Date.now(),
+            };
+            updatedRecordsList.push(updatedRec);
+            return updatedRec;
+          }
+          return r;
+        });
+        saveRecords(next);
+        return next;
+      });
+
+      setFallenCaneRecords((prev) => {
+        const next = prev.map((r) =>
+          r.stationName === renameInfo.oldName
+            ? { ...r, stationName: renameInfo.newName, updatedAt: Date.now() }
+            : r
+        );
+        saveFallenCaneRecords(next);
+        return next;
+      });
+
+      if (targetWebhook && updatedRecordsList.length > 0) {
+        for (const rec of updatedRecordsList) {
+          syncToAppsScriptWebhook('updateRecord', rec);
+        }
+      }
+    }
+
+    if (targetWebhook) {
+      syncToAppsScriptWebhook('saveStationConfig', {
+        stations: normalizedStations,
+        groups: normalizedGroups,
+        updatedAt: Date.now(),
+      });
+    }
+
+    if (renameInfo) {
+      showNotification(
+        `เปลี่ยนชื่อสถานีเป็น "${renameInfo.newName}" เรียบร้อยแล้ว`,
+        'success'
+      );
+    } else {
+      showNotification('บันทึกการตั้งค่าสถานีขนถ่ายเรียบร้อยแล้ว', 'success');
+    }
+  };
+
+  // Reset stations back to default 43 stations
+  const handleResetStationsDefault = () => {
+    const defaults = resetStationsToDefault();
+    setStations(defaults.stations);
+    setStationGroups(defaults.groups);
+
+    const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
+    if (targetWebhook) {
+      syncToAppsScriptWebhook('saveStationConfig', {
+        stations: defaults.stations,
+        groups: defaults.groups,
+        updatedAt: Date.now(),
+      });
+    }
+
+    showNotification(`รีเซ็ตรายชื่อสถานีกลับเป็นค่าเริ่มต้น (${defaults.stations.length} สถานี) แล้ว`, 'info');
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col selection:bg-emerald-200 selection:text-emerald-900">
       {/* App Header & Navigation */}
@@ -618,6 +738,7 @@ export default function App() {
         isLoggingIn={isLoggingIn}
         totalRecords={records.length}
         fallenCaneCount={fallenCaneRecords.length}
+        stationCount={stations.length}
         syncStatus={{
           sheetConnected: !!syncConfig.spreadsheetId || !!syncConfig.scriptWebhookUrl,
           driveConnected: !!syncConfig.driveFolderId || !!syncConfig.scriptWebhookUrl,
@@ -654,6 +775,8 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
         {currentTab === 'record' && (
           <RecordForm
+            stations={stations}
+            stationGroups={stationGroups}
             onSaveRecord={handleSaveRecord}
             isSyncing={isSyncing}
             userEmail={user?.email}
@@ -662,6 +785,8 @@ export default function App() {
 
         {currentTab === 'fallen-cane' && (
           <FallenCaneForm
+            stations={stations}
+            stationGroups={stationGroups}
             onSaveFallenCane={handleSaveFallenCaneRecord}
             onDeleteFallenCane={handleDeleteFallenCaneRecord}
             fallenCaneRecords={fallenCaneRecords}
@@ -673,6 +798,8 @@ export default function App() {
         {currentTab === 'table' && (
           <RecordTable
             records={records}
+            stations={stations}
+            stationGroups={stationGroups}
             onDeleteRecord={handleDeleteRecord}
             onUpdateRecord={handleUpdateRecord}
             onSyncAllToGoogle={handleSyncAllToGoogle}
@@ -687,8 +814,19 @@ export default function App() {
         {currentTab === 'dashboard' && (
           <Dashboard
             records={records}
+            stations={stations}
+            stationGroups={stationGroups}
             fallenCaneRecords={fallenCaneRecords}
             onDeleteFallenCane={handleDeleteFallenCaneRecord}
+          />
+        )}
+
+        {currentTab === 'settings' && (
+          <StationSettings
+            stations={stations}
+            groups={stationGroups}
+            onUpdateConfig={handleUpdateStationConfig}
+            onResetDefault={handleResetStationsDefault}
           />
         )}
 
@@ -705,7 +843,7 @@ export default function App() {
       <footer className="border-t border-slate-200/80 bg-white py-4 px-4 text-center text-xs text-slate-500">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
           <span>
-            ระบบรายงานสถานการณ์สถานีขนถ่ายอ้อย • โรงงานน้ำตาลราชสีมา ปีการผลิต 2569/70 (43 สถานี)
+            ระบบรายงานสถานการณ์สถานีขนถ่ายอ้อย • โรงงานน้ำตาลราชสีมา ปีการผลิต 2569/70 ({stations.length} สถานี)
           </span>
           <span className="text-emerald-700 font-medium">
             เชื่อมต่อ Google Sheets & Google Drive อัตโนมัติ
