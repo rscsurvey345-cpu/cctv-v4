@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   StationRecord,
   FallenCaneRecord,
@@ -23,6 +23,7 @@ import {
   loadStationConfigUpdatedAt,
   saveStationConfigUpdatedAt,
   resetStationsToDefault,
+  isStationConfigCustomized,
   DEFAULT_SCRIPT_WEBHOOK_URL,
   TARGET_SPREADSHEET_ID,
 } from './lib/storage';
@@ -62,7 +63,7 @@ export default function App() {
   const [fallenCaneRecords, setFallenCaneRecords] = useState<FallenCaneRecord[]>([]);
   const [stations, setStations] = useState<StationItem[]>(() => loadStationItems());
   const [stationGroups, setStationGroups] = useState<StationGroup[]>(() => loadStationGroups());
-  const [syncConfig, setSyncConfig] = useState<GoogleSyncConfig>({ autoSync: true });
+  const [syncConfig, setSyncConfig] = useState<GoogleSyncConfig>(() => loadSyncConfig());
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
@@ -73,6 +74,11 @@ export default function App() {
     type: 'success' | 'info' | 'error';
     message: string;
   } | null>(null);
+
+  const localStationWriteUntilRef = useRef<number>(0);
+  const stationSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stationVerifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasAutoSeededStationRef = useRef<boolean>(false);
 
   const showNotification = (
     message: string,
@@ -149,9 +155,12 @@ export default function App() {
             Array.isArray(latestCloudCfg.stations) &&
             latestCloudCfg.stations.length > 0
           ) {
+            hasAutoSeededStationRef.current = true;
             const cloudTs = latestCloudCfg.updatedAt || 0;
-            // Apply cloud station config if it is newer than (or equal to) local, or if local has never pushed a timestamp
-            if (cloudTs >= localCfgUpdatedAt || localCfgUpdatedAt === 0) {
+            const inLocalWriteGrace = !showToast && Date.now() < localStationWriteUntilRef.current;
+
+            // Cloud Google Sheet is the authoritative single source of truth across all devices
+            if (!inLocalWriteGrace) {
               const normalizedStations = [...latestCloudCfg.stations]
                 .sort((a, b) => a.order - b.order)
                 .map((s, idx) => ({ ...s, order: idx }));
@@ -167,6 +176,41 @@ export default function App() {
               if (cloudTs > 0) {
                 saveStationConfigUpdatedAt(cloudTs);
               }
+            }
+          } else if (
+            !hasAutoSeededStationRef.current &&
+            Date.now() >= localStationWriteUntilRef.current
+          ) {
+            // Cloud has no station config yet: if this device has customized stations/groups, seed Cloud once
+            const localStations = loadStationItems();
+            const localGroups = loadStationGroups();
+            const localTs = loadStationConfigUpdatedAt();
+            if (localTs > 0 || isStationConfigCustomized(localStations, localGroups)) {
+              hasAutoSeededStationRef.current = true;
+              localStationWriteUntilRef.current = Date.now() + 8000;
+              const seedPayload = {
+                stations: localStations,
+                groups: localGroups,
+                updatedAt: Date.now(),
+              };
+              if (token) {
+                saveStationConfigToGoogleSheetDirect(
+                  token,
+                  TARGET_SPREADSHEET_ID,
+                  seedPayload
+                ).catch((err) => console.warn('Direct seed station config error:', err));
+              }
+              fetch(targetWebhook, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({
+                  action: 'saveStationConfig',
+                  id: 'station_config_v1',
+                  recordId: 'station_config_v1',
+                  record: seedPayload,
+                }),
+                mode: 'no-cors',
+              }).catch((err) => console.warn('Seed station config webhook error:', err));
             }
           }
 
@@ -226,6 +270,8 @@ export default function App() {
 
     return () => {
       clearInterval(interval);
+      if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
+      if (stationVerifyTimerRef.current) clearTimeout(stationVerifyTimerRef.current);
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
@@ -686,9 +732,16 @@ export default function App() {
     nextGroups: StationGroup[],
     renameInfo?: { oldName: string; newName: string; updateRecords: boolean }
   ) => {
-    const normalizedStations = nextStations.map((s, idx) => ({ ...s, order: idx }));
-    const normalizedGroups = nextGroups.map((g, idx) => ({ ...g, order: idx }));
+    const normalizedStations = [...nextStations]
+      .sort((a, b) => a.order - b.order)
+      .map((s, idx) => ({ ...s, order: idx }));
+    const normalizedGroups = [...nextGroups]
+      .sort((a, b) => a.order - b.order)
+      .map((g, idx) => ({ ...g, order: idx }));
     const updatedAt = Date.now();
+
+    localStationWriteUntilRef.current = Date.now() + 8000;
+    hasAutoSeededStationRef.current = true;
 
     setStations(normalizedStations);
     saveStationItems(normalizedStations);
@@ -740,14 +793,30 @@ export default function App() {
       updatedAt,
     };
 
-    const currentToken = accessToken || (await getAccessToken());
-    if (currentToken) {
-      saveStationConfigToGoogleSheetDirect(currentToken, TARGET_SPREADSHEET_ID, configPayload);
-    }
+    if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
+    if (stationVerifyTimerRef.current) clearTimeout(stationVerifyTimerRef.current);
 
-    if (targetWebhook) {
-      syncToAppsScriptWebhook('saveStationConfig', configPayload);
-    }
+    // Debounce Cloud writes so rapid reordering/edits coalesce into one authoritative snapshot
+    stationSyncTimerRef.current = setTimeout(async () => {
+      try {
+        const currentToken = accessToken || (await getAccessToken());
+        if (currentToken) {
+          await saveStationConfigToGoogleSheetDirect(
+            currentToken,
+            TARGET_SPREADSHEET_ID,
+            configPayload
+          );
+        }
+        if (targetWebhook) {
+          await syncToAppsScriptWebhook('saveStationConfig', configPayload);
+        }
+      } finally {
+        localStationWriteUntilRef.current = Date.now() + 1800;
+        stationVerifyTimerRef.current = setTimeout(() => {
+          refreshFromGoogleSheet(false);
+        }, 2200);
+      }
+    }, 350);
 
     if (renameInfo) {
       showNotification(
@@ -763,11 +832,26 @@ export default function App() {
   const handlePushStationConfigToCloud = async () => {
     setIsSyncing(true);
     try {
+      if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
+      if (stationVerifyTimerRef.current) clearTimeout(stationVerifyTimerRef.current);
+
+      const normalizedStations = [...stations]
+        .sort((a, b) => a.order - b.order)
+        .map((s, idx) => ({ ...s, order: idx }));
+      const normalizedGroups = [...stationGroups]
+        .sort((a, b) => a.order - b.order)
+        .map((g, idx) => ({ ...g, order: idx }));
       const updatedAt = Date.now();
+
+      localStationWriteUntilRef.current = Date.now() + 8000;
+      hasAutoSeededStationRef.current = true;
+      saveStationItems(normalizedStations);
+      saveStationGroups(normalizedGroups);
       saveStationConfigUpdatedAt(updatedAt);
+
       const configPayload = {
-        stations,
-        groups: stationGroups,
+        stations: normalizedStations,
+        groups: normalizedGroups,
         updatedAt,
       };
       const currentToken = accessToken || (await getAccessToken());
@@ -782,6 +866,10 @@ export default function App() {
       if (targetWebhook) {
         await syncToAppsScriptWebhook('saveStationConfig', configPayload);
       }
+
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      localStationWriteUntilRef.current = 0;
+      await refreshFromGoogleSheet(false);
       showNotification('ซิงค์รายการสถานีและกลุ่มขึ้น Google Sheet สำหรับทุกอุปกรณ์เรียบร้อยแล้ว', 'success');
     } finally {
       setIsSyncing(false);
@@ -790,6 +878,12 @@ export default function App() {
 
   // Reset stations back to default 43 stations
   const handleResetStationsDefault = async () => {
+    if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
+    if (stationVerifyTimerRef.current) clearTimeout(stationVerifyTimerRef.current);
+
+    localStationWriteUntilRef.current = Date.now() + 8000;
+    hasAutoSeededStationRef.current = true;
+
     const defaults = resetStationsToDefault();
     const updatedAt = Date.now();
     saveStationConfigUpdatedAt(updatedAt);
@@ -811,6 +905,11 @@ export default function App() {
     if (targetWebhook) {
       await syncToAppsScriptWebhook('saveStationConfig', configPayload);
     }
+
+    stationVerifyTimerRef.current = setTimeout(() => {
+      localStationWriteUntilRef.current = 0;
+      refreshFromGoogleSheet(false);
+    }, 2200);
 
     showNotification(`รีเซ็ตรายชื่อสถานีกลับเป็นค่าเริ่มต้น (${defaults.stations.length} สถานี) แล้ว`, 'info');
   };

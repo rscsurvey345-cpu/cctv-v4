@@ -174,7 +174,7 @@ export function saveFallenCaneRecords(records: FallenCaneRecord[]): void {
 }
 
 export const DEFAULT_SCRIPT_WEBHOOK_URL =
-  'https://script.google.com/macros/s/AKfycbxL9Lrb9MnoEMVXy6YjOW0Uf-CB2UuXt-lz4rUIXF-e-hHu9Dy60NP3oCTK6jmYvw__5A/exec';
+  'https://script.google.com/macros/s/AKfycbw3DZfi1LXb6JtgeUdsbY3CDemFJLfD5TlLpSj_bueNmxxyHF0XXiY9EDNUlt2getQMTg/exec';
 
 export function loadSyncConfig(): GoogleSyncConfig {
   try {
@@ -187,7 +187,8 @@ export function loadSyncConfig(): GoogleSyncConfig {
         typeof parsed.scriptWebhookUrl !== 'string' ||
         !parsed.scriptWebhookUrl.trim() ||
         parsed.scriptWebhookUrl.includes('AKfycbxZm2IDpZvX') ||
-        parsed.scriptWebhookUrl.includes('AKfycbziEQRUmWsvMM6Ee')
+        parsed.scriptWebhookUrl.includes('AKfycbziEQRUmWsvMM6Ee') ||
+        parsed.scriptWebhookUrl.includes('AKfycbxL9Lrb9MnoEMVXy6YjOW0Uf')
       ) {
         parsed.scriptWebhookUrl = DEFAULT_SCRIPT_WEBHOOK_URL;
       }
@@ -350,3 +351,13 @@ export function resetStationsToDefault(): { stations: StationItem[]; groups: Sta
   return { stations, groups };
 }
 
+export function isStationConfigCustomized(
+  stations: StationItem[],
+  groups: StationGroup[]
+): boolean {
+  if (groups.length > 0) return true;
+  const defaults = getDefaultStationItems();
+  if (stations.length !== defaults.length) return true;
+  const sorted = [...stations].sort((a, b) => a.order - b.order);
+  return sorted.some((s, idx) => s.name.trim() !== defaults[idx].name.trim() || Boolean(s.groupId));
+}

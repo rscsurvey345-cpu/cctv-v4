@@ -300,8 +300,11 @@ export async function fetchRecordsFromGoogleSheet(
   }
 
   try {
-    const res = await fetch(targetUrl, {
+    const separator = targetUrl.includes('?') ? '&' : '?';
+    const cacheBustedUrl = `${targetUrl}${separator}_ts=${Date.now()}`;
+    const res = await fetch(cacheBustedUrl, {
       method: 'GET',
+      cache: 'no-store',
       headers: {
         Accept: 'application/json',
       },
@@ -348,11 +351,39 @@ export async function fetchRecordsFromGoogleSheet(
         Array.isArray(json.stationConfig.stations) &&
         json.stationConfig.stations.length > 0
       ) {
-        parsedStationConfig = {
-          stations: json.stationConfig.stations,
-          groups: Array.isArray(json.stationConfig.groups) ? json.stationConfig.groups : [],
-          updatedAt: json.stationConfig.updatedAt,
-        };
+        const normalizedStations: StationItem[] = [...json.stationConfig.stations]
+          .filter((s: any) => s && typeof s.name === 'string' && s.name.trim())
+          .map((s: any, idx: number) => ({
+            id: String(s.id || `ST-${idx + 1}`),
+            name: String(s.name).trim(),
+            groupId: s.groupId ? String(s.groupId) : null,
+            order: typeof s.order === 'number' && !isNaN(s.order) ? s.order : idx,
+          }))
+          .sort((a, b) => a.order - b.order)
+          .map((s, idx) => ({ ...s, order: idx }));
+
+        const normalizedGroups: StationGroup[] = Array.isArray(json.stationConfig.groups)
+          ? [...json.stationConfig.groups]
+              .filter((g: any) => g && typeof g.name === 'string' && g.name.trim())
+              .map((g: any, idx: number) => ({
+                id: String(g.id || `GRP-${idx + 1}`),
+                name: String(g.name).trim(),
+                order: typeof g.order === 'number' && !isNaN(g.order) ? g.order : idx,
+              }))
+              .sort((a, b) => a.order - b.order)
+              .map((g, idx) => ({ ...g, order: idx }))
+          : [];
+
+        if (normalizedStations.length > 0) {
+          parsedStationConfig = {
+            stations: normalizedStations,
+            groups: normalizedGroups,
+            updatedAt:
+              typeof json.stationConfig.updatedAt === 'number'
+                ? json.stationConfig.updatedAt
+                : undefined,
+          };
+        }
       }
 
       return {
