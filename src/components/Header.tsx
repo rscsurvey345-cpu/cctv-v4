@@ -20,7 +20,6 @@ interface HeaderProps {
   onTabChange: (tab: ViewTab) => void;
   user: User | null;
   isLoggingIn: boolean;
-  totalRecords: number;
   fallenCaneCount?: number;
   stationCount?: number;
   syncStatus: {
@@ -38,7 +37,6 @@ export const Header: React.FC<HeaderProps> = ({
   onTabChange,
   user,
   isLoggingIn,
-  totalRecords,
   fallenCaneCount = 0,
   stationCount = 43,
   syncStatus,
@@ -193,15 +191,6 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <TableProperties className="w-4 h-4" />
               <span>ตารางข้อมูล</span>
-              <span
-                className={`text-xs px-1.5 py-0.2 rounded-full font-semibold ${
-                  currentTab === 'table'
-                    ? 'bg-emerald-700 text-emerald-100'
-                    : 'bg-emerald-100 text-emerald-800'
-                }`}
-              >
-                {totalRecords}
-              </span>
             </button>
 
             <button

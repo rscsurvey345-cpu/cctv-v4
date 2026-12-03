@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   StationRecord,
   StatusType,
@@ -64,6 +64,7 @@ interface DashboardProps {
   stationGroups: StationGroup[];
   fallenCaneRecords?: FallenCaneRecord[];
   onDeleteFallenCane?: (id: string) => void;
+  onRequestScope?: (scope: { dateStr?: string; loadAll?: boolean }) => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -72,6 +73,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   stationGroups,
   fallenCaneRecords = [],
   onDeleteFallenCane,
+  onRequestScope,
 }) => {
   const today = getCurrentThaiDate();
 
@@ -101,6 +103,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [selectedHourSlot, setSelectedHourSlot] = useState<string>(getCurrentTimeSlot());
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth());
   const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('all');
+
+  useEffect(() => {
+    if (!onRequestScope) return;
+    if (period === 'monthly' || period === 'all') {
+      onRequestScope({ loadAll: true });
+    } else {
+      onRequestScope({ dateStr: selectedDate });
+    }
+  }, [period, selectedDate, onRequestScope]);
 
   // Photo modal state for fallen cane or station images
   const [activePhotoModal, setActivePhotoModal] = useState<{

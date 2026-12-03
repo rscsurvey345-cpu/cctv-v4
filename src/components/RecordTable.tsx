@@ -36,6 +36,9 @@ interface RecordTableProps {
   records: StationRecord[];
   stations: StationItem[];
   stationGroups: StationGroup[];
+  selectedDate: string;
+  onSelectDate: (dateStr: string) => void;
+  isLoadingDate?: boolean;
   onDeleteRecord: (id: string) => void;
   onUpdateRecord: (updated: StationRecord) => void;
   onSyncAllToGoogle: () => void;
@@ -50,6 +53,9 @@ export const RecordTable: React.FC<RecordTableProps> = ({
   records,
   stations,
   stationGroups,
+  selectedDate,
+  onSelectDate,
+  isLoadingDate = false,
   onDeleteRecord,
   onUpdateRecord,
   onSyncAllToGoogle,
@@ -86,13 +92,11 @@ export const RecordTable: React.FC<RecordTableProps> = ({
     return map;
   }, [sortedStations, sortedGroups]);
 
-  // Filters (default to 'all' so all real records from Google Sheet appear immediately)
-  const [filterDate, setFilterDate] = useState<string>('all');
+  // Filters (strictly scoped to selectedDate, defaulting to today)
   const [filterTimeSlot, setFilterTimeSlot] = useState<string>('all');
   const [filterGroup, setFilterGroup] = useState<string>('all');
   const [filterStation, setFilterStation] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
-  const [onlyExactDateAndTime, setOnlyExactDateAndTime] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState<string>('');
 
   // Modals state
@@ -107,50 +111,57 @@ export const RecordTable: React.FC<RecordTableProps> = ({
 
   const [editingRecord, setEditingRecord] = useState<StationRecord | null>(null);
 
-  // Filter logic
-  const filteredRecords = records.filter((rec) => {
-    // If strict toggle is enabled: must match exact date AND exact time slot
-    if (onlyExactDateAndTime) {
-      if (filterDate && rec.dateStr !== filterDate) return false;
-      if (filterTimeSlot !== 'all' && normalizeTimeSlot(rec.timeSlot) !== normalizeTimeSlot(filterTimeSlot)) return false;
-    } else {
-      if (filterDate && rec.dateStr !== filterDate && filterDate !== 'all') {
+  // Filter logic (memoized for selectedDate only)
+  const filteredRecords = useMemo(() => {
+    return records.filter((rec) => {
+      if (rec.dateStr !== selectedDate) return false;
+
+      if (
+        filterTimeSlot !== 'all' &&
+        normalizeTimeSlot(rec.timeSlot) !== normalizeTimeSlot(filterTimeSlot)
+      ) {
         return false;
       }
-      if (filterTimeSlot !== 'all' && normalizeTimeSlot(rec.timeSlot) !== normalizeTimeSlot(filterTimeSlot)) {
+
+      if (filterGroup !== 'all') {
+        const info = stationGroupMap.get(rec.stationName);
+        if (filterGroup === 'ungrouped') {
+          if (info?.groupId) return false;
+        } else if (info?.groupId !== filterGroup) {
+          return false;
+        }
+      }
+
+      if (filterStation !== 'all' && rec.stationName !== filterStation) {
         return false;
       }
-    }
 
-    if (filterGroup !== 'all') {
-      const info = stationGroupMap.get(rec.stationName);
-      if (filterGroup === 'ungrouped') {
-        if (info?.groupId) return false;
-      } else if (info?.groupId !== filterGroup) {
-        return false;
+      if (filterStatus !== 'all') {
+        if (!rec.statuses.includes(filterStatus as StatusType)) {
+          return false;
+        }
       }
-    }
 
-    if (filterStation !== 'all' && rec.stationName !== filterStation) {
-      return false;
-    }
-
-    if (filterStatus !== 'all') {
-      if (!rec.statuses.includes(filterStatus as StatusType)) {
-        return false;
+      if (searchTerm) {
+        const term = searchTerm.toLowerCase();
+        const matchName = rec.stationName.toLowerCase().includes(term);
+        const matchNote = (rec.note || '').toLowerCase().includes(term);
+        const matchUser = (rec.recordedBy || '').toLowerCase().includes(term);
+        if (!matchName && !matchNote && !matchUser) return false;
       }
-    }
 
-    if (searchTerm) {
-      const term = searchTerm.toLowerCase();
-      const matchName = rec.stationName.toLowerCase().includes(term);
-      const matchNote = (rec.note || '').toLowerCase().includes(term);
-      const matchUser = (rec.recordedBy || '').toLowerCase().includes(term);
-      if (!matchName && !matchNote && !matchUser) return false;
-    }
-
-    return true;
-  });
+      return true;
+    });
+  }, [
+    records,
+    selectedDate,
+    filterTimeSlot,
+    filterGroup,
+    stationGroupMap,
+    filterStation,
+    filterStatus,
+    searchTerm,
+  ]);
 
   // Handle Photo Replace / Upload from Table
   const handleReplacePhotoInTable = (
@@ -240,7 +251,7 @@ export const RecordTable: React.FC<RecordTableProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `รายงานสถานการณ์สถานีขนถ่ายอ้อย_${filterDate || 'ทั้งหมด'}.csv`;
+    link.download = `รายงานสถานการณ์สถานีขนถ่ายอ้อย_${selectedDate}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -313,24 +324,24 @@ export const RecordTable: React.FC<RecordTableProps> = ({
             <div className="flex gap-1.5">
               <input
                 type="date"
-                value={filterDate === 'all' ? '' : filterDate}
-                onChange={(e) => setFilterDate(e.target.value || 'all')}
+                value={selectedDate}
+                onChange={(e) => onSelectDate(e.target.value || today.dateStr)}
                 className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:bg-white focus:ring-2 focus:ring-emerald-200 outline-hidden"
               />
-              {filterDate !== 'all' && (
+              {selectedDate !== today.dateStr && (
                 <button
-                  onClick={() => setFilterDate('all')}
-                  className="text-[11px] px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-lg whitespace-nowrap"
+                  type="button"
+                  onClick={() => onSelectDate(today.dateStr)}
+                  className="text-[11px] px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-medium rounded-lg whitespace-nowrap border border-emerald-200 cursor-pointer"
                 >
-                  ทุกวัน
+                  วันนี้
                 </button>
               )}
             </div>
-            {filterDate !== 'all' && (
-              <span className="text-[11px] text-emerald-700 mt-1 block">
-                {toThaiDateFormatted(filterDate)}
-              </span>
-            )}
+            <span className="text-[11px] text-emerald-700 mt-1 block">
+              {toThaiDateFormatted(selectedDate)}
+              {selectedDate === today.dateStr ? ' (วันนี้)' : ''}
+            </span>
           </div>
 
           {/* 2. Time Slot Dropdown */}
@@ -428,19 +439,14 @@ export const RecordTable: React.FC<RecordTableProps> = ({
           </div>
         </div>
 
-        {/* Quick Search & Strict Date/Time Toggle */}
+        {/* Quick Search & Active Date Info */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
-          <label className="flex items-center gap-2 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={onlyExactDateAndTime}
-              onChange={(e) => setOnlyExactDateAndTime(e.target.checked)}
-              className="w-4 h-4 text-emerald-600 rounded-sm border-slate-300 focus:ring-emerald-500"
-            />
-            <span className="text-xs text-slate-700 font-medium">
-              โชว์ข้อมูลเฉพาะวันที่และเวลาที่เลือกตามปฏิทินเท่านั้น
+          <div className="flex items-center gap-2 text-xs text-slate-600">
+            <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span>
+              แสดงข้อมูลเฉพาะวันที่ <strong className="text-slate-900">{toThaiDateFormatted(selectedDate)}</strong> (เลือกวันอื่นในปฏิทินเพื่อโหลดข้อมูล)
             </span>
-          </label>
+          </div>
 
           <div className="relative max-w-xs w-full">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
@@ -455,15 +461,16 @@ export const RecordTable: React.FC<RecordTableProps> = ({
         </div>
       </div>
 
-      {/* Table Results Counter */}
-      <div className="flex items-center justify-between text-xs text-slate-500 px-1">
+      {/* Table Status Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-1">
         <span>
-          พบข้อมูล <strong>{filteredRecords.length}</strong> รายการ จากทั้งหมด {records.length} รายการ
+          ข้อมูลวันที่ <strong>{toThaiDateFormatted(selectedDate)}</strong> • พบ{' '}
+          <strong>{filteredRecords.length}</strong> รายการ
         </span>
-        {onlyExactDateAndTime && (
-          <span className="text-emerald-700 font-medium bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-            โหมดกรองเฉพาะเจาะจง: {filterDate !== 'all' ? toThaiDateFormatted(filterDate) : ''}{' '}
-            {filterTimeSlot !== 'all' ? filterTimeSlot : ''}
+        {(isLoadingDate || isRefreshing) && (
+          <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
+            <RefreshCw className="w-3 h-3 animate-spin" />
+            กำลังโหลดข้อมูลวันที่ {toThaiDateFormatted(selectedDate)}...
           </span>
         )}
       </div>
@@ -730,13 +737,24 @@ export const RecordTable: React.FC<RecordTableProps> = ({
                     </td>
                   </tr>
                 ))
+              ) : isLoadingDate ? (
+                <tr>
+                  <td colSpan={8} className="py-12 text-center text-slate-500">
+                    <RefreshCw className="w-7 h-7 mx-auto mb-2 text-emerald-600 animate-spin" />
+                    <p className="text-sm font-medium text-slate-700">
+                      กำลังโหลดข้อมูลวันที่ {toThaiDateFormatted(selectedDate)}...
+                    </p>
+                  </td>
+                </tr>
               ) : (
                 <tr>
                   <td colSpan={8} className="py-12 text-center text-slate-400">
                     <TableProperties className="w-8 h-8 mx-auto mb-2 text-slate-300" />
-                    <p className="text-sm font-medium">ไม่พบข้อมูลที่ตรงตามตัวกรอง</p>
+                    <p className="text-sm font-medium">
+                      ไม่พบข้อมูลในวันที่ {toThaiDateFormatted(selectedDate)}
+                    </p>
                     <p className="text-xs text-slate-400 mt-1">
-                      ลองเปลี่ยนวันที่ ช่วงเวลา หรือล้างตัวกรองเพื่อดูรายการทั้งหมด
+                      เลือกวันอื่นในปฏิทินด้านบนเพื่อโหลดข้อมูลย้อนหลัง หรือวันถัดไป
                     </p>
                   </td>
                 </tr>

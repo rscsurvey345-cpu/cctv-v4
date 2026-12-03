@@ -29,9 +29,10 @@ import {
 } from './lib/storage';
 import {
   fetchRecordsFromGoogleSheet,
-  mergeLocalAndCloudRecords,
+  mergeRecordsForDate,
   mergeLocalAndCloudFallenCaneRecords,
 } from './lib/syncSheet';
+import { getCurrentThaiDate, toThaiDateFormatted } from './constants/stations';
 import { Header } from './components/Header';
 import { RecordForm } from './components/RecordForm';
 import { FallenCaneForm } from './components/FallenCaneForm';
@@ -69,6 +70,8 @@ export default function App() {
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [isLoadingTableDate, setIsLoadingTableDate] = useState<boolean>(false);
+  const [tableDate, setTableDate] = useState<string>(() => getCurrentThaiDate().dateStr);
   const [lastRefreshed, setLastRefreshed] = useState<string>('');
   const [notification, setNotification] = useState<{
     type: 'success' | 'info' | 'error';
@@ -79,6 +82,9 @@ export default function App() {
   const stationSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stationVerifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasAutoSeededStationRef = useRef<boolean>(false);
+  const activeFetchDateRef = useRef<string>(getCurrentThaiDate().dateStr);
+  const loadedDatesRef = useRef<Set<string>>(new Set());
+  const allDatesLoadedRef = useRef<boolean>(false);
 
   const showNotification = (
     message: string,
@@ -88,22 +94,28 @@ export default function App() {
     setTimeout(() => setNotification(null), 4500);
   };
 
-  // Pull latest records live from Google Sheets
+  // Pull latest records live from Google Sheets (scoped to today or requested date so table loads fast)
   const refreshFromGoogleSheet = useCallback(
-    async (showToast = false) => {
+    async (showToast = false, targetDateOverride?: string) => {
       const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
       if (!targetWebhook) return;
 
+      const scopeDate =
+        targetDateOverride || activeFetchDateRef.current || getCurrentThaiDate().dateStr;
+
       setIsRefreshing(true);
       try {
-        const res = await fetchRecordsFromGoogleSheet(targetWebhook);
+        const res = await fetchRecordsFromGoogleSheet(targetWebhook, { dateStr: scopeDate });
         if (res.success) {
-          if (res.records.length > 0) {
-            setRecords((prev) => {
-              const merged = mergeLocalAndCloudRecords(prev, res.records);
-              saveRecords(merged);
-              return merged;
-            });
+          setRecords((prev) => {
+            const merged = mergeRecordsForDate(prev, res.records, scopeDate);
+            saveRecords(merged);
+            return merged;
+          });
+          if (scopeDate === 'all') {
+            allDatesLoadedRef.current = true;
+          } else {
+            loadedDatesRef.current.add(scopeDate);
           }
 
           // Authoritatively reconcile fallen cane records against Google Sheet & Google Drive (even if empty [])
@@ -219,7 +231,11 @@ export default function App() {
           setLastRefreshed(timeStr);
 
           if (showToast) {
-            showNotification(`ดึงข้อมูลล่าสุดจาก Google Sheets สำเร็จ (${res.total} รายการ)`, 'success');
+            const toastText =
+              scopeDate === 'all'
+                ? `ดึงข้อมูลล่าสุดจาก Google Sheets สำเร็จ (${res.total} รายการ)`
+                : `ดึงข้อมูลวันที่ ${toThaiDateFormatted(scopeDate)} สำเร็จ (${res.total} รายการ)`;
+            showNotification(toastText, 'success');
           }
         } else if (showToast && !res.success) {
           showNotification(res.message || 'ไม่สามารถดึงข้อมูลได้', 'error');
@@ -235,6 +251,49 @@ export default function App() {
     },
     [syncConfig.scriptWebhookUrl, accessToken]
   );
+
+  // Switch selected calendar date in Data Table and load that date's records on demand
+  const handleSelectTableDate = useCallback(
+    async (nextDate: string) => {
+      setTableDate(nextDate);
+      activeFetchDateRef.current = nextDate;
+      setIsLoadingTableDate(true);
+      try {
+        await refreshFromGoogleSheet(false, nextDate);
+      } finally {
+        setIsLoadingTableDate(false);
+      }
+    },
+    [refreshFromGoogleSheet]
+  );
+
+  // On-demand loader for Dashboard when user switches date or selects monthly/all-season view
+  const handleDashboardRequestScope = useCallback(
+    async (scope: { dateStr?: string; loadAll?: boolean }) => {
+      if (scope.loadAll) {
+        activeFetchDateRef.current = 'all';
+        if (!allDatesLoadedRef.current) {
+          await refreshFromGoogleSheet(false, 'all');
+        }
+      } else if (scope.dateStr) {
+        activeFetchDateRef.current = scope.dateStr;
+        if (!allDatesLoadedRef.current && !loadedDatesRef.current.has(scope.dateStr)) {
+          await refreshFromGoogleSheet(false, scope.dateStr);
+        }
+      }
+    },
+    [refreshFromGoogleSheet]
+  );
+
+  const handleTabChange = (tab: ViewTab) => {
+    setCurrentTab(tab);
+    if (tab === 'table') {
+      activeFetchDateRef.current = tableDate;
+      if (!loadedDatesRef.current.has(tableDate)) {
+        handleSelectTableDate(tableDate);
+      }
+    }
+  };
 
   // Initialize records and sync config + fetch live sheet data
   useEffect(() => {
@@ -448,9 +507,9 @@ export default function App() {
 
       showNotification(`บันทึกข้อมูล ${fullRecord.stationName} และจัดเก็บรูปภาพเรียบร้อยแล้ว`);
 
-      // Refresh in background to sync newly generated drive links and IDs
+      // Refresh in background to sync newly generated drive links and IDs for the saved date
       setTimeout(() => {
-        refreshFromGoogleSheet(false);
+        refreshFromGoogleSheet(false, fullRecord.dateStr);
       }, 2500);
     } finally {
       setIsSyncing(false);
@@ -467,7 +526,7 @@ export default function App() {
     if (targetWebhook) {
       syncToAppsScriptWebhook('updateRecord', updated);
       setTimeout(() => {
-        refreshFromGoogleSheet(false);
+        refreshFromGoogleSheet(false, updated.dateStr);
       }, 2000);
     }
 
@@ -515,7 +574,7 @@ export default function App() {
 
     // Delayed refresh to ensure cloud state is aligned without reviving deleted row
     setTimeout(() => {
-      refreshFromGoogleSheet(false);
+      refreshFromGoogleSheet(false, target?.dateStr || tableDate);
     }, 2500);
   };
 
@@ -919,17 +978,21 @@ export default function App() {
       {/* App Header & Navigation */}
       <Header
         currentTab={currentTab}
-        onTabChange={setCurrentTab}
+        onTabChange={handleTabChange}
         user={user}
         isLoggingIn={isLoggingIn}
-        totalRecords={records.length}
         fallenCaneCount={fallenCaneRecords.length}
         stationCount={stations.length}
         syncStatus={{
           sheetConnected: !!syncConfig.spreadsheetId || !!syncConfig.scriptWebhookUrl,
           driveConnected: !!syncConfig.driveFolderId || !!syncConfig.scriptWebhookUrl,
         }}
-        onRefreshFromGoogle={() => refreshFromGoogleSheet(true)}
+        onRefreshFromGoogle={() =>
+          refreshFromGoogleSheet(
+            true,
+            currentTab === 'table' ? tableDate : activeFetchDateRef.current
+          )
+        }
         isRefreshing={isRefreshing}
         lastRefreshed={lastRefreshed}
       />
@@ -986,10 +1049,13 @@ export default function App() {
             records={records}
             stations={stations}
             stationGroups={stationGroups}
+            selectedDate={tableDate}
+            onSelectDate={handleSelectTableDate}
+            isLoadingDate={isLoadingTableDate}
             onDeleteRecord={handleDeleteRecord}
             onUpdateRecord={handleUpdateRecord}
             onSyncAllToGoogle={handleSyncAllToGoogle}
-            onRefreshFromGoogle={() => refreshFromGoogleSheet(true)}
+            onRefreshFromGoogle={() => refreshFromGoogleSheet(true, tableDate)}
             isSyncing={isSyncing}
             isRefreshing={isRefreshing}
             lastRefreshed={lastRefreshed}
@@ -1004,6 +1070,7 @@ export default function App() {
             stationGroups={stationGroups}
             fallenCaneRecords={fallenCaneRecords}
             onDeleteFallenCane={handleDeleteFallenCaneRecord}
+            onRequestScope={handleDashboardRequestScope}
           />
         )}
 

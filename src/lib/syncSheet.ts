@@ -1,5 +1,5 @@
 import { StationRecord, StatusType, FallenCaneRecord, StationItem, StationGroup } from '../types';
-import { THAI_SHORT_MONTHS, THAI_MONTHS } from '../constants/stations';
+import { THAI_SHORT_MONTHS, THAI_MONTHS, toThaiDateFormatted } from '../constants/stations';
 import {
   DEFAULT_SCRIPT_WEBHOOK_URL,
   TARGET_SPREADSHEET_ID,
@@ -281,11 +281,16 @@ export interface FetchSheetResult {
   spreadsheetId?: string;
 }
 
+export interface FetchSheetOptions {
+  dateStr?: string; // Specific ISO date 'YYYY-MM-DD' to fetch, or 'all' for full history
+}
+
 /**
- * Fetches all records live from Google Apps Script Web App
+ * Fetches records from Google Apps Script Web App (optionally filtered to a single date)
  */
 export async function fetchRecordsFromGoogleSheet(
-  webhookUrl?: string
+  webhookUrl?: string,
+  options?: FetchSheetOptions
 ): Promise<FetchSheetResult> {
   const targetUrl = (webhookUrl && webhookUrl.trim()) ? webhookUrl.trim() : DEFAULT_SCRIPT_WEBHOOK_URL;
   if (!targetUrl) {
@@ -299,9 +304,33 @@ export async function fetchRecordsFromGoogleSheet(
     };
   }
 
+  const requestedDate =
+    options?.dateStr && options.dateStr !== 'all' ? options.dateStr.trim() : null;
+
   try {
-    const separator = targetUrl.includes('?') ? '&' : '?';
-    const cacheBustedUrl = `${targetUrl}${separator}_ts=${Date.now()}`;
+    let cacheBustedUrl: string;
+    try {
+      const urlObj = new URL(targetUrl);
+      urlObj.searchParams.set('_ts', String(Date.now()));
+      if (requestedDate) {
+        urlObj.searchParams.set('date', requestedDate);
+        urlObj.searchParams.set('thaiDate', toThaiDateFormatted(requestedDate));
+      } else if (options?.dateStr === 'all') {
+        urlObj.searchParams.set('date', 'all');
+      }
+      cacheBustedUrl = urlObj.toString();
+    } catch {
+      const separator = targetUrl.includes('?') ? '&' : '?';
+      const dateQuery = requestedDate
+        ? `&date=${encodeURIComponent(requestedDate)}&thaiDate=${encodeURIComponent(
+            toThaiDateFormatted(requestedDate)
+          )}`
+        : options?.dateStr === 'all'
+        ? '&date=all'
+        : '';
+      cacheBustedUrl = `${targetUrl}${separator}_ts=${Date.now()}${dateQuery}`;
+    }
+
     const res = await fetch(cacheBustedUrl, {
       method: 'GET',
       cache: 'no-store',
@@ -326,8 +355,18 @@ export async function fetchRecordsFromGoogleSheet(
       const deletedIds = getDeletedRecordIds();
       const parsedRecords: StationRecord[] = Array.isArray(json.data)
         ? json.data
-            .map((row: any, i: number) => parseSheetRowToRecord(row, i))
-            .filter((r: StationRecord) => !deletedIds.has(r.id))
+            .reduce((acc: StationRecord[], row: any, i: number) => {
+              if (requestedDate) {
+                if (!row['วันที่ (พ.ศ.)']) return acc;
+                const rowDate = formatSheetDate(row['วันที่ (พ.ศ.)']).dateStr;
+                if (rowDate !== requestedDate) return acc;
+              }
+              const rec = parseSheetRowToRecord(row, i);
+              if (!deletedIds.has(rec.id)) {
+                acc.push(rec);
+              }
+              return acc;
+            }, [])
             .reverse()
         : [];
 
@@ -458,6 +497,40 @@ export function mergeLocalAndCloudRecords(
 
   // Combine unsynced local records at top, then enriched cloud records
   return [...unsyncedLocal, ...enrichedCloud];
+}
+
+/**
+ * Merges cloud records for a specific date (or 'all') without discarding records cached for other dates
+ */
+export function mergeRecordsForDate(
+  existingRecords: StationRecord[],
+  cloudRecords: StationRecord[],
+  targetDateStr?: string
+): StationRecord[] {
+  const deletedIds = getDeletedRecordIds();
+  if (!targetDateStr || targetDateStr === 'all') {
+    if (cloudRecords.length === 0) {
+      return existingRecords.filter((r) => !deletedIds.has(r.id) && !r.syncedToGoogleSheet);
+    }
+    return mergeLocalAndCloudRecords(existingRecords, cloudRecords);
+  }
+
+  const otherDates = existingRecords.filter(
+    (r) => r.dateStr !== targetDateStr && !deletedIds.has(r.id)
+  );
+  const localSameDate = existingRecords.filter(
+    (r) => r.dateStr === targetDateStr && !deletedIds.has(r.id)
+  );
+
+  let mergedSameDate: StationRecord[];
+  if (cloudRecords.length === 0) {
+    // Keep only unsynced local records for this date (any previously synced ones missing on cloud were deleted)
+    mergedSameDate = localSameDate.filter((r) => !r.syncedToGoogleSheet);
+  } else {
+    mergedSameDate = mergeLocalAndCloudRecords(localSameDate, cloudRecords);
+  }
+
+  return [...mergedSameDate, ...otherDates];
 }
 
 /**

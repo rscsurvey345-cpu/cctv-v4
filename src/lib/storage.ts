@@ -77,11 +77,12 @@ export function getInitialRecords(): StationRecord[] {
 export function loadRecords(): StationRecord[] {
   try {
     const deletedIds = getDeletedRecordIds();
+    const todayStr = getCurrentThaiDate().dateStr;
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
-        // Strip out dummy mock records and deleted records
+        // Strip out dummy mock records, deleted records, and stale historical days (keep today or unsynced)
         const realRecords = parsed.filter(
           (r: StationRecord) =>
             !r.id.startsWith('rec-1') &&
@@ -91,7 +92,8 @@ export function loadRecords(): StationRecord[] {
             !r.id.startsWith('rec-5') &&
             r.scaleImageUrl !== SAMPLE_SCALE_IMG &&
             r.craneImageUrl !== SAMPLE_CRANE_IMG &&
-            !deletedIds.has(r.id)
+            !deletedIds.has(r.id) &&
+            (r.dateStr === todayStr || !r.syncedToGoogleSheet)
         );
         return realRecords;
       }
@@ -105,7 +107,8 @@ export function loadRecords(): StationRecord[] {
 export function saveRecords(records: StationRecord[]): void {
   try {
     const deletedIds = getDeletedRecordIds();
-    // Only save real records that are not deleted
+    const todayStr = getCurrentThaiDate().dateStr;
+    // Keep only today's records and unsynced local records in localStorage so startup stays fast
     const cleanRecords = records.filter(
       (r) =>
         !r.id.startsWith('rec-1') &&
@@ -115,7 +118,8 @@ export function saveRecords(records: StationRecord[]): void {
         !r.id.startsWith('rec-5') &&
         r.scaleImageUrl !== SAMPLE_SCALE_IMG &&
         r.craneImageUrl !== SAMPLE_CRANE_IMG &&
-        !deletedIds.has(r.id)
+        !deletedIds.has(r.id) &&
+        (r.dateStr === todayStr || !r.syncedToGoogleSheet)
     );
     localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanRecords));
   } catch (e) {

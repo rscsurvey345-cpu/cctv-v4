@@ -494,20 +494,75 @@ function doPost(e) {
   }
 }
 
-// จัดการคำขอแบบ GET (ดึงข้อมูลสถานการณ์และรายงานอ้อยตกหล่นทั้งหมด)
+// แปลงวันที่ในชีต (พ.ศ. / Date object / YYYY-MM-DD / DD/MM/YYYY) เป็น yyyy-MM-dd (ค.ศ.)
+function normalizeSheetDateToIso(val) {
+  if (!val) return "";
+  if (Object.prototype.toString.call(val) === "[object Date]" && !isNaN(val.getTime())) {
+    const formatted = Utilities.formatDate(val, "GMT+7", "yyyy-MM-dd");
+    const parts = formatted.split("-");
+    const y = parseInt(parts[0], 10);
+    if (y > 2400) {
+      return (y - 543) + "-" + parts[1] + "-" + parts[2];
+    }
+    return formatted;
+  }
+  const str = String(val).trim();
+  const isoMatch = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    let y = parseInt(isoMatch[1], 10);
+    if (y > 2400) y -= 543;
+    return y + "-" + ("0" + isoMatch[2]).slice(-2) + "-" + ("0" + isoMatch[3]).slice(-2);
+  }
+  const slashMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (slashMatch) {
+    let y = parseInt(slashMatch[3], 10);
+    if (y > 2400) y -= 543;
+    return y + "-" + ("0" + slashMatch[2]).slice(-2) + "-" + ("0" + slashMatch[1]).slice(-2);
+  }
+  const shortMonths = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+  const fullMonths = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
+  const thaiParts = str.replace(/^วันที่\s*/, "").replace(/พ\.ศ\.\s*/g, "").trim().split(/\s+/);
+  if (thaiParts.length >= 3) {
+    const d = parseInt(thaiParts[0], 10);
+    let mIdx = shortMonths.indexOf(thaiParts[1]);
+    if (mIdx < 0) mIdx = fullMonths.indexOf(thaiParts[1]);
+    let y = parseInt(thaiParts[2], 10);
+    if (!isNaN(d) && mIdx >= 0 && !isNaN(y)) {
+      if (y > 2400) y -= 543;
+      return y + "-" + ("0" + (mIdx + 1)).slice(-2) + "-" + ("0" + d).slice(-2);
+    }
+  }
+  return "";
+}
+
+// จัดการคำขอแบบ GET (ดึงข้อมูลสถานการณ์ตามวันที่หรือทั้งหมด และรายงานอ้อยตกหล่น)
 function doGet(e) {
   try {
+    const params = (e && e.parameter) ? e.parameter : {};
+    const filterDate = params.date ? String(params.date).trim() : "";
+    const filterThaiDate = params.thaiDate ? String(params.thaiDate).trim() : "";
+    const hasDateFilter = filterDate !== "" && filterDate !== "all";
+
     const spreadsheet = getSpreadsheet();
     const { sheet } = getOrCreateSheet(spreadsheet);
     const fallenSheet = getOrCreateFallenCaneSheet(spreadsheet);
     const parentFolder = getSheetParentFolder();
     const fallenRootFolder = getOrCreateFallenCaneFolder(parentFolder);
     
-    // 1. Station records
+    // 1. Station records (กรองตามวันที่ที่เลือกถ้ามีพารามิเตอร์ date เพื่อลดขนาดข้อมูล)
     const data = sheet.getDataRange().getValues();
     const headers = data[0] || [];
+    const dateColIdx = headers.indexOf("วันที่ (พ.ศ.)");
     const rows = [];
     for (let i = 1; i < data.length; i++) {
+      if (hasDateFilter && dateColIdx >= 0) {
+        const rawCell = data[i][dateColIdx];
+        const rawCellStr = rawCell ? String(rawCell).trim() : "";
+        const isoCell = normalizeSheetDateToIso(rawCell);
+        if (isoCell !== filterDate && (!filterThaiDate || rawCellStr !== filterThaiDate)) {
+          continue;
+        }
+      }
       const row = {};
       for (let j = 0; j < headers.length; j++) {
         row[headers[j]] = data[i][j];
