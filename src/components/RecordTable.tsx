@@ -31,6 +31,7 @@ import {
 import { PhotoModal } from './PhotoModal';
 import { EditRecordModal } from './EditRecordModal';
 import { getDriveThumbnailUrl, getDriveFallbackUrl } from '../lib/syncSheet';
+import { compressImageFile } from '../lib/imageUtils';
 
 interface RecordTableProps {
   records: StationRecord[];
@@ -163,25 +164,22 @@ export const RecordTable: React.FC<RecordTableProps> = ({
     searchTerm,
   ]);
 
-  // Handle Photo Replace / Upload from Table
-  const handleReplacePhotoInTable = (
+  // Handle Photo Replace / Upload from Table (compressed before upload)
+  const handleReplacePhotoInTable = async (
     rec: StationRecord,
     type: 'scale' | 'crane',
     file: File
   ) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const result = e.target?.result as string;
-      const updated: StationRecord = {
-        ...rec,
-        ...(type === 'scale'
-          ? { scaleImageUrl: result, scaleImageName: file.name }
-          : { craneImageUrl: result, craneImageName: file.name }),
-        updatedAt: Date.now(),
-      };
-      onUpdateRecord(updated);
+    const { url, name } = await compressImageFile(file);
+    if (!url) return;
+    const updated: StationRecord = {
+      ...rec,
+      ...(type === 'scale'
+        ? { scaleImageUrl: url, scaleImageName: name }
+        : { craneImageUrl: url, craneImageName: name }),
+      updatedAt: Date.now(),
     };
-    reader.readAsDataURL(file);
+    onUpdateRecord(updated);
   };
 
   // Handle Photo Delete from Table

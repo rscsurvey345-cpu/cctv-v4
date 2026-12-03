@@ -89,6 +89,8 @@ export const RecordForm: React.FC<RecordFormProps> = ({
   } | null>(null);
 
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const [formErrorMsg, setFormErrorMsg] = useState<string | null>(null);
+  const [compressingTarget, setCompressingTarget] = useState<'scale' | 'crane' | null>(null);
   const scaleInputRef = useRef<HTMLInputElement>(null);
   const craneInputRef = useRef<HTMLInputElement>(null);
 
@@ -115,17 +117,27 @@ export const RecordForm: React.FC<RecordFormProps> = ({
     });
   };
 
-  // Compress and convert uploaded file to web-ready JPEG base64
+  // Compress and convert uploaded file to fast web-ready JPEG base64
   const handleFileUpload = async (
     file: File,
     type: 'scale' | 'crane'
   ) => {
     if (!file) return;
-    const { url, name } = await compressImageFile(file, 1600, 1600, 0.82);
-    if (type === 'scale') {
-      setScaleImage({ url, name });
-    } else {
-      setCraneImage({ url, name });
+    setFormErrorMsg(null);
+    setCompressingTarget(type);
+    try {
+      const { url, name } = await compressImageFile(file);
+      if (!url) {
+        setFormErrorMsg('ไม่สามารถอ่านไฟล์รูปภาพได้ กรุณาลองเลือกไฟล์ใหม่อีกครั้ง');
+        return;
+      }
+      if (type === 'scale') {
+        setScaleImage({ url, name });
+      } else {
+        setCraneImage({ url, name });
+      }
+    } finally {
+      setCompressingTarget(null);
     }
   };
 
@@ -136,8 +148,13 @@ export const RecordForm: React.FC<RecordFormProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormErrorMsg(null);
+    if (compressingTarget) {
+      setFormErrorMsg('กรุณารอสักครู่ กำลังย่อขนาดรูปภาพ...');
+      return;
+    }
     if (selectedStatuses.length === 0) {
-      alert('กรุณาเลือกสถานะอย่างน้อย 1 รายการ');
+      setFormErrorMsg('กรุณาเลือกสถานะอย่างน้อย 1 รายการ');
       return;
     }
 
@@ -171,7 +188,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
         setSelectedTimeSlot(TIME_SLOTS[currentIdx + 1]);
       }
     } catch (err: any) {
-      alert('เกิดข้อผิดพลาดในการบันทึก: ' + (err.message || err));
+      setFormErrorMsg('เกิดข้อผิดพลาดในการบันทึก: ' + (err.message || err));
     }
   };
 
@@ -217,6 +234,19 @@ export const RecordForm: React.FC<RecordFormProps> = ({
           </div>
         </div>
       </div>
+
+      {formErrorMsg && (
+        <div className="p-4 bg-rose-50 border border-rose-300 text-rose-800 rounded-xl flex items-center justify-between shadow-xs animate-in fade-in">
+          <span className="font-medium text-sm">{formErrorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setFormErrorMsg(null)}
+            className="text-rose-600 hover:text-rose-800 text-xs font-semibold"
+          >
+            ปิด
+          </button>
+        </div>
+      )}
 
       {saveSuccessMsg && (
         <div className="p-4 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl flex items-center justify-between shadow-xs animate-in fade-in">
@@ -503,6 +533,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
                 onChange={(e) => {
                   if (e.target.files && e.target.files[0]) {
                     handleFileUpload(e.target.files[0], 'scale');
+                    e.target.value = '';
                   }
                 }}
                 className="hidden"
@@ -611,6 +642,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
                 onChange={(e) => {
                   if (e.target.files && e.target.files[0]) {
                     handleFileUpload(e.target.files[0], 'crane');
+                    e.target.value = '';
                   }
                 }}
                 className="hidden"
@@ -681,11 +713,17 @@ export const RecordForm: React.FC<RecordFormProps> = ({
             <button
               type="submit"
               id="submit-record-btn"
-              disabled={isSyncing}
-              className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-semibold text-sm shadow-md shadow-emerald-600/30 transition-all disabled:opacity-50"
+              disabled={isSyncing || compressingTarget !== null}
+              className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-semibold text-sm shadow-md shadow-emerald-600/30 transition-all disabled:opacity-50 cursor-pointer"
             >
               <FileCheck className="w-4 h-4" />
-              <span>{isSyncing ? 'กำลังบันทึกและซิงค์...' : 'บันทึกข้อมูลรายงาน'}</span>
+              <span>
+                {compressingTarget
+                  ? 'กำลังย่อขนาดรูปภาพ...'
+                  : isSyncing
+                  ? 'กำลังบันทึก...'
+                  : 'บันทึกข้อมูลรายงาน'}
+              </span>
             </button>
           </div>
         </div>

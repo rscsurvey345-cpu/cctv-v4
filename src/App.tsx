@@ -85,6 +85,7 @@ export default function App() {
   const activeFetchDateRef = useRef<string>(getCurrentThaiDate().dateStr);
   const loadedDatesRef = useRef<Set<string>>(new Set());
   const allDatesLoadedRef = useRef<boolean>(false);
+  const lastAutoRetryRef = useRef<Map<string, number>>(new Map());
 
   const showNotification = (
     message: string,
@@ -107,11 +108,35 @@ export default function App() {
       try {
         const res = await fetchRecordsFromGoogleSheet(targetWebhook, { dateStr: scopeDate });
         if (res.success) {
+          let pendingRetryRecords: StationRecord[] = [];
           setRecords((prev) => {
             const merged = mergeRecordsForDate(prev, res.records, scopeDate);
             saveRecords(merged);
+            const nowMs = Date.now();
+            pendingRetryRecords = merged.filter(
+              (r) =>
+                !r.syncedToGoogleSheet &&
+                nowMs - (r.updatedAt || r.createdAt) > 12000 &&
+                nowMs - (lastAutoRetryRef.current.get(r.id) || 0) > 30000
+            );
             return merged;
           });
+          if (pendingRetryRecords.length > 0) {
+            for (const recToRetry of pendingRetryRecords) {
+              lastAutoRetryRef.current.set(recToRetry.id, Date.now());
+              fetch(targetWebhook, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({
+                  action: 'addRecord',
+                  id: recToRetry.id,
+                  recordId: recToRetry.id,
+                  record: recToRetry,
+                }),
+                mode: 'no-cors',
+              }).catch(() => {});
+            }
+          }
           if (scopeDate === 'all') {
             allDatesLoadedRef.current = true;
           } else {
@@ -351,7 +376,7 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Sync a single record to Google Drive & Google Sheets
+  // Sync a single record to Google Drive & Google Sheets (parallel uploads)
   const syncRecordToGoogleServices = async (
     rec: StationRecord,
     token: string,
@@ -362,11 +387,16 @@ export default function App() {
     let updatedConfig = { ...currentConfig };
 
     try {
-      // 1. Ensure Google Drive Root Folder exists
+      // 1. Ensure Google Drive Root Folder exists (prefer same parent folder as the Spreadsheet)
       let rootFolderId = updatedConfig.driveFolderId;
       if (!rootFolderId) {
-        const folderRes = await createDriveFolder(token);
-        rootFolderId = folderRes.folderId;
+        const parentId = await getSpreadsheetParentFolderId(token, TARGET_SPREADSHEET_ID);
+        if (parentId && parentId !== 'root') {
+          rootFolderId = parentId;
+        } else {
+          const folderRes = await createDriveFolder(token);
+          rootFolderId = folderRes.folderId;
+        }
         updatedConfig.driveFolderId = rootFolderId;
         updatedConfig.driveFolderName = 'สถานีขนถ่ายอ้อย_โรงงานน้ำตาลราชสีมา_2569-70';
       }
@@ -376,36 +406,33 @@ export default function App() {
       const dailyFolderRes = await createDailyDriveFolder(token, rootFolderId, dailyFolderName);
       const targetFolderId = dailyFolderRes.folderId;
 
-      // 2. Upload Scale Image into Daily Subfolder if present
-      if (rec.scaleImageUrl && targetFolderId && rec.scaleImageUrl.startsWith('data:image')) {
-        const fileName =
-          rec.scaleImageName ||
-          `ตาชั่ง_${rec.stationName}_${rec.timeSlot.replace(/[\s\:]/g, '_')}.jpg`;
-        const uploadRes = await uploadBase64ImageToDrive(
-          token,
-          targetFolderId,
-          fileName,
-          rec.scaleImageUrl
-        );
-        scaleDriveLink = uploadRes.webViewLink;
-      }
+      // 2. Upload Scale & Crane images in PARALLEL
+      const [scaleUpload, craneUpload] = await Promise.all([
+        rec.scaleImageUrl && targetFolderId && rec.scaleImageUrl.startsWith('data:image')
+          ? uploadBase64ImageToDrive(
+              token,
+              targetFolderId,
+              rec.scaleImageName ||
+                `ตาชั่ง_${rec.stationName}_${rec.timeSlot.replace(/[\s\:]/g, '_')}.jpg`,
+              rec.scaleImageUrl
+            )
+          : Promise.resolve(null),
+        rec.craneImageUrl && targetFolderId && rec.craneImageUrl.startsWith('data:image')
+          ? uploadBase64ImageToDrive(
+              token,
+              targetFolderId,
+              rec.craneImageName ||
+                `เครน_${rec.stationName}_${rec.timeSlot.replace(/[\s\:]/g, '_')}.jpg`,
+              rec.craneImageUrl
+            )
+          : Promise.resolve(null),
+      ]);
 
-      // 3. Upload Crane Image into Daily Subfolder if present
-      if (rec.craneImageUrl && targetFolderId && rec.craneImageUrl.startsWith('data:image')) {
-        const fileName =
-          rec.craneImageName ||
-          `เครน_${rec.stationName}_${rec.timeSlot.replace(/[\s\:]/g, '_')}.jpg`;
-        const uploadRes = await uploadBase64ImageToDrive(
-          token,
-          targetFolderId,
-          fileName,
-          rec.craneImageUrl
-        );
-        craneDriveLink = uploadRes.webViewLink;
-      }
+      if (scaleUpload) scaleDriveLink = scaleUpload.webViewLink;
+      if (craneUpload) craneDriveLink = craneUpload.webViewLink;
 
-      // 4. Ensure Google Sheet exists
-      let sheetId = updatedConfig.spreadsheetId;
+      // 3. Ensure Google Sheet exists
+      let sheetId = updatedConfig.spreadsheetId || TARGET_SPREADSHEET_ID;
       if (!sheetId) {
         const sheetRes = await createSugarcaneSheet(token);
         sheetId = sheetRes.spreadsheetId;
@@ -413,9 +440,10 @@ export default function App() {
         updatedConfig.spreadsheetName = 'รายงานสถานการณ์สถานีขนถ่ายอ้อย_2569-70';
       }
 
-      // 5. Append to Google Sheet
+      // 4. Append to Google Sheet
+      let appendedOk = false;
       if (sheetId) {
-        await appendRecordToSheet(
+        appendedOk = await appendRecordToSheet(
           token,
           sheetId,
           rec,
@@ -429,9 +457,9 @@ export default function App() {
       saveSyncConfig(updatedConfig);
 
       return {
-        syncedToGoogleSheet: true,
-        scaleDriveId: scaleDriveLink,
-        craneDriveId: craneDriveLink,
+        syncedToGoogleSheet: appendedOk,
+        ...(scaleDriveLink ? { scaleDriveId: scaleDriveLink, scaleImageUrl: scaleDriveLink } : {}),
+        ...(craneDriveLink ? { craneDriveId: craneDriveLink, craneImageUrl: craneDriveLink } : {}),
       };
     } catch (err: any) {
       console.warn('Google direct sync notice:', err);
@@ -439,33 +467,51 @@ export default function App() {
     }
   };
 
-  // Sync to Google Apps Script Webhook (Permanent connection)
-  const syncToAppsScriptWebhook = async (action: string, payload: any): Promise<boolean> => {
+  // Sync to Google Apps Script Webhook with timeout and retry
+  const syncToAppsScriptWebhook = async (
+    action: string,
+    payload: any,
+    options?: { retries?: number; timeoutMs?: number }
+  ): Promise<boolean> => {
     const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
     if (!targetWebhook) return false;
-    try {
-      const id = typeof payload === 'string' ? payload : (payload?.id || payload?.recordId);
-      const record = typeof payload === 'object' ? payload : { id };
-      const bodyPayload = {
-        action,
-        id: id || (record && record.id) || '',
-        recordId: id || (record && record.id) || '',
-        record: record || { id: id || '' },
-      };
-      await fetch(targetWebhook, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(bodyPayload),
-        mode: 'no-cors',
-      });
-      return true;
-    } catch (err) {
-      console.warn('Apps Script webhook error:', err);
-      return false;
+    const maxRetries = options?.retries ?? (action === 'addRecord' || action === 'addFallenCaneRecord' ? 1 : 0);
+    const timeoutMs = options?.timeoutMs ?? 18000;
+
+    const id = typeof payload === 'string' ? payload : (payload?.id || payload?.recordId);
+    const record = typeof payload === 'object' ? payload : { id };
+    const bodyStr = JSON.stringify({
+      action,
+      id: id || (record && record.id) || '',
+      recordId: id || (record && record.id) || '',
+      record: record || { id: id || '' },
+    });
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        await fetch(targetWebhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: bodyStr,
+          mode: 'no-cors',
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        return true;
+      } catch (err) {
+        clearTimeout(timer);
+        console.warn(`Apps Script webhook attempt ${attempt + 1} error:`, err);
+        if (attempt < maxRetries) {
+          await new Promise((r) => setTimeout(r, 800));
+        }
+      }
     }
+    return false;
   };
 
-  // Save new record handler
+  // Save new record handler (instant local persistence + non-duplicated fast sync)
   const handleSaveRecord = async (
     newRecordData: Omit<StationRecord, 'id' | 'createdAt' | 'updatedAt'>
   ) => {
@@ -480,7 +526,14 @@ export default function App() {
         syncedToGoogleSheet: false,
       };
 
-      // If signed in with Google, sync directly
+      // 1. Immediately persist locally (with syncedToGoogleSheet: false so background polls never wipe it)
+      setRecords((prev) => {
+        const next = [fullRecord, ...prev];
+        saveRecords(next);
+        return next;
+      });
+
+      // 2. If signed in with Google, upload images in parallel & append directly via Google API
       const currentToken = accessToken || (await getAccessToken());
       if (currentToken) {
         const syncUpdates = await syncRecordToGoogleServices(
@@ -489,28 +542,39 @@ export default function App() {
           syncConfig
         );
         fullRecord = { ...fullRecord, ...syncUpdates };
+        if (syncUpdates.syncedToGoogleSheet) {
+          setRecords((prev) => {
+            const next = prev.map((r) => (r.id === fullRecord.id ? fullRecord : r));
+            saveRecords(next);
+            return next;
+          });
+        }
       }
 
-      // Sync to Google Apps Script Webhook (Always active & permanent)
+      // 3. Only call Apps Script webhook if direct OAuth did NOT already save it (prevents double upload!)
+      //    Keep syncedToGoogleSheet: false until refreshFromGoogleSheet verifies the row is in Google Sheet.
+      let webhookDispatched = false;
       const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-      if (targetWebhook) {
-        await syncToAppsScriptWebhook('addRecord', fullRecord);
-        fullRecord = {
-          ...fullRecord,
-          syncedToGoogleSheet: true,
-        };
+      if (targetWebhook && !fullRecord.syncedToGoogleSheet) {
+        webhookDispatched = await syncToAppsScriptWebhook('addRecord', fullRecord);
       }
 
-      const updatedRecords = [fullRecord, ...records];
-      setRecords(updatedRecords);
-      saveRecords(updatedRecords);
+      if (fullRecord.syncedToGoogleSheet || webhookDispatched) {
+        showNotification(`บันทึกข้อมูล ${fullRecord.stationName} และจัดเก็บรูปภาพเรียบร้อยแล้ว`);
+      } else {
+        showNotification(
+          `บันทึก ${fullRecord.stationName} ลงเครื่องแล้ว ระบบจะซิงค์ขึ้น Google Sheet ให้อัตโนมัติ`,
+          'info'
+        );
+      }
 
-      showNotification(`บันทึกข้อมูล ${fullRecord.stationName} และจัดเก็บรูปภาพเรียบร้อยแล้ว`);
-
-      // Refresh in background to sync newly generated drive links and IDs for the saved date
+      // Verify & replace base64 with Drive links once Apps Script finishes writing
       setTimeout(() => {
         refreshFromGoogleSheet(false, fullRecord.dateStr);
-      }, 2500);
+      }, 2800);
+      setTimeout(() => {
+        refreshFromGoogleSheet(false, fullRecord.dateStr);
+      }, 7000);
     } finally {
       setIsSyncing(false);
     }
@@ -527,7 +591,7 @@ export default function App() {
       syncToAppsScriptWebhook('updateRecord', updated);
       setTimeout(() => {
         refreshFromGoogleSheet(false, updated.dateStr);
-      }, 2000);
+      }, 2500);
     }
 
     showNotification(`อัปเดตข้อมูล ${updated.stationName} สำเร็จ`);
@@ -599,7 +663,6 @@ export default function App() {
       const currentToken = accessToken || (await getAccessToken());
       if (currentToken) {
         try {
-          // Get the parent folder of the spreadsheet so images are placed in the exact same folder as the Google Sheet
           const sheetParentFolderId = await getSpreadsheetParentFolderId(
             currentToken,
             TARGET_SPREADSHEET_ID
@@ -625,7 +688,6 @@ export default function App() {
             fullRecord.driveUrl = uploadedDriveUrl;
           }
 
-          // Append directly to Google Sheet tab "รายงานอ้อยตกหล่น" in 1sWtO4fwScHbvDmu0PrGhFn3__k4QIBjlvDe70Rdokjw
           await appendFallenCaneRecordToGoogleSheetDirect(
             currentToken,
             TARGET_SPREADSHEET_ID,
@@ -638,8 +700,7 @@ export default function App() {
         }
       }
 
-      // 2. Sync to Apps Script webhook (Permanent connection)
-      //    If already uploaded to Drive & appended via OAuth, send drive URL to avoid duplicate uploads
+      // 2. Sync to Apps Script webhook only if direct OAuth didn't already write it
       const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
       if (targetWebhook && !fullRecord.syncedToGoogleSheet) {
         await syncToAppsScriptWebhook('addFallenCaneRecord', {
@@ -648,13 +709,13 @@ export default function App() {
         });
       }
 
-      // Wait briefly then pull verified record (with Google Drive URL) back from Google Sheet
-      await new Promise((resolve) => setTimeout(resolve, 2200));
-      await refreshFromGoogleSheet(false);
-      // Secondary follow-up sync in case Apps Script took >2.2s to upload image & write row
+      // Pull verified record back in background without stalling the Save button
       setTimeout(() => {
         refreshFromGoogleSheet(false);
-      }, 2800);
+      }, 1200);
+      setTimeout(() => {
+        refreshFromGoogleSheet(false);
+      }, 4000);
 
       showNotification(
         `บันทึกรายงานอ้อยตกหล่น (${fullRecord.stationName}) ลง Google Sheet และ Google Drive เรียบร้อยแล้ว`,

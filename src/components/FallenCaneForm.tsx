@@ -113,10 +113,12 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
   const handleImageUpload = async (file: File) => {
     if (!file) return;
     try {
-      const { url, name } = await compressImageFile(file, 1600, 1600, 0.82);
-      setFallenImage({ url, name });
+      const { url, name } = await compressImageFile(file);
+      if (url) {
+        setFallenImage({ url, name });
+      }
     } catch (err: any) {
-      alert('ไม่สามารถประมวลผลรูปภาพได้: ' + (err.message || err));
+      console.warn('Image compression notice:', err);
     }
   };
 
@@ -398,6 +400,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
             onChange={(e) => {
               if (e.target.files && e.target.files[0]) {
                 handleImageUpload(e.target.files[0]);
+                e.target.value = '';
               }
             }}
             className="hidden"

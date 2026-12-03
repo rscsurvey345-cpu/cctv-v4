@@ -77,13 +77,13 @@ export async function appendRecordToSheet(
   accessToken: string,
   spreadsheetId: string,
   record: StationRecord,
-  indexNumber: number,
+  _indexNumber: number,
   scaleDriveLink = '',
   craneDriveLink = ''
 ): Promise<boolean> {
   const range = 'ข้อมูลสถานการณ์ขนถ่าย!A:J';
   const rowValues = [
-    indexNumber,
+    record.id,
     record.thaiDateFormatted,
     record.timeSlot,
     record.stationName,
@@ -263,7 +263,11 @@ export async function uploadBase64ImageToDrive(
     throw new Error(err.error?.message || 'ไม่สามารถอัพโหลดไฟล์รูปขึ้น Google Drive ได้');
   }
 
-  return response.json();
+  const data = await response.json();
+  return {
+    fileId: data.id,
+    webViewLink: data.webViewLink || `https://drive.google.com/file/d/${data.id}/view`,
+  };
 }
 
 export async function createOrGetFallenCaneFolder(

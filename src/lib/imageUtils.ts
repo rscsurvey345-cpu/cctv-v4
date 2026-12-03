@@ -1,13 +1,13 @@
 /**
  * Utility to compress images on the client side before uploading or saving to localStorage.
- * Resizes large camera photos to a web-optimized resolution (max 1600px, JPEG ~82% quality)
- * to keep sizes around 150KB - 350KB while retaining high clarity for reading scale meters and crane numbers.
+ * Resizes large camera photos to a fast web-optimized resolution (max 1024px, JPEG ~72% quality)
+ * and adaptively caps size (~150KB) so mobile uploads to Google Drive / Apps Script are fast and reliable.
  */
 export function compressImageFile(
   file: File,
-  maxWidth = 1600,
-  maxHeight = 1600,
-  quality = 0.82
+  maxWidth = 1024,
+  maxHeight = 1024,
+  quality = 0.72
 ): Promise<{ url: string; name: string }> {
   return new Promise((resolve) => {
     // If not an image, return raw base64 or fallback
@@ -56,7 +56,29 @@ export function compressImageFile(
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
-        const compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+        let currentQuality = quality;
+        let compressedDataUrl = canvas.toDataURL('image/jpeg', currentQuality);
+
+        // Adaptive size guard: keep base64 under ~220KB (~165KB binary) for fast & reliable mobile uploads
+        const MAX_DATA_URL_LENGTH = 220000;
+        if (compressedDataUrl.length > MAX_DATA_URL_LENGTH && currentQuality > 0.55) {
+          currentQuality = 0.58;
+          compressedDataUrl = canvas.toDataURL('image/jpeg', currentQuality);
+        }
+        if (compressedDataUrl.length > MAX_DATA_URL_LENGTH && (width > 800 || height > 800)) {
+          const scale = 800 / Math.max(width, height);
+          const smallCanvas = document.createElement('canvas');
+          smallCanvas.width = Math.round(width * scale);
+          smallCanvas.height = Math.round(height * scale);
+          const smallCtx = smallCanvas.getContext('2d');
+          if (smallCtx) {
+            smallCtx.fillStyle = '#FFFFFF';
+            smallCtx.fillRect(0, 0, smallCanvas.width, smallCanvas.height);
+            smallCtx.drawImage(canvas, 0, 0, smallCanvas.width, smallCanvas.height);
+            compressedDataUrl = smallCanvas.toDataURL('image/jpeg', 0.55);
+          }
+        }
+
         resolve({ url: compressedDataUrl, name: file.name });
       };
       img.src = dataUrl;

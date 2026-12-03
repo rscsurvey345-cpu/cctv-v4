@@ -105,25 +105,38 @@ export function loadRecords(): StationRecord[] {
 }
 
 export function saveRecords(records: StationRecord[]): void {
+  const deletedIds = getDeletedRecordIds();
+  const todayStr = getCurrentThaiDate().dateStr;
+  // Keep only today's records and unsynced local records in localStorage so startup stays fast
+  const cleanRecords = records.filter(
+    (r) =>
+      !r.id.startsWith('rec-1') &&
+      !r.id.startsWith('rec-2') &&
+      !r.id.startsWith('rec-3') &&
+      !r.id.startsWith('rec-4') &&
+      !r.id.startsWith('rec-5') &&
+      r.scaleImageUrl !== SAMPLE_SCALE_IMG &&
+      r.craneImageUrl !== SAMPLE_CRANE_IMG &&
+      !deletedIds.has(r.id) &&
+      (r.dateStr === todayStr || !r.syncedToGoogleSheet)
+  );
   try {
-    const deletedIds = getDeletedRecordIds();
-    const todayStr = getCurrentThaiDate().dateStr;
-    // Keep only today's records and unsynced local records in localStorage so startup stays fast
-    const cleanRecords = records.filter(
-      (r) =>
-        !r.id.startsWith('rec-1') &&
-        !r.id.startsWith('rec-2') &&
-        !r.id.startsWith('rec-3') &&
-        !r.id.startsWith('rec-4') &&
-        !r.id.startsWith('rec-5') &&
-        r.scaleImageUrl !== SAMPLE_SCALE_IMG &&
-        r.craneImageUrl !== SAMPLE_CRANE_IMG &&
-        !deletedIds.has(r.id) &&
-        (r.dateStr === todayStr || !r.syncedToGoogleSheet)
-    );
     localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanRecords));
   } catch (e) {
-    console.error('Failed to save records to localStorage', e);
+    // Fallback if localStorage quota is full: strip heavy base64 images from already-synced records
+    try {
+      const compactRecords = cleanRecords.map((r) => {
+        if (!r.syncedToGoogleSheet) return r;
+        return {
+          ...r,
+          scaleImageUrl: r.scaleImageUrl?.startsWith('data:image') ? (r.scaleDriveId || '') : r.scaleImageUrl,
+          craneImageUrl: r.craneImageUrl?.startsWith('data:image') ? (r.craneDriveId || '') : r.craneImageUrl,
+        };
+      });
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(compactRecords));
+    } catch (innerErr) {
+      console.error('Failed to save records to localStorage', innerErr);
+    }
   }
 }
 

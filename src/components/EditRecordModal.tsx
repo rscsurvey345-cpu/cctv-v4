@@ -88,7 +88,8 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
 
   const handleFileUpload = async (file: File, type: 'scale' | 'crane') => {
     if (!file) return;
-    const { url, name } = await compressImageFile(file, 1600, 1600, 0.82);
+    const { url, name } = await compressImageFile(file);
+    if (!url) return;
     if (type === 'scale') {
       setScaleImageUrl(url);
       setScaleImageName(name);

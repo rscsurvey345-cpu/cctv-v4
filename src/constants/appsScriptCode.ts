@@ -48,13 +48,20 @@ function getSpreadsheet() {
   }
 }
 
-// ฟังก์ชันหาโฟลเดอร์ Google Drive ที่ Google Sheet วางอยู่
+// ฟังก์ชันหาโฟลเดอร์ Google Drive ที่ Google Sheet วางอยู่ (พร้อม Cache เพื่อความเร็ว)
 function getSheetParentFolder() {
   try {
+    const cache = CacheService.getScriptCache();
+    const cachedId = cache.get("parent_folder_id");
+    if (cachedId) {
+      return DriveApp.getFolderById(cachedId);
+    }
     const file = DriveApp.getFileById(SPREADSHEET_ID);
     const parents = file.getParents();
     if (parents.hasNext()) {
-      return parents.next();
+      const folder = parents.next();
+      cache.put("parent_folder_id", folder.getId(), 21600);
+      return folder;
     }
   } catch (e) {
     Logger.log("getParentFolder error: " + e.toString());
@@ -129,18 +136,30 @@ function getOrCreateStationConfigSheet(spreadsheet) {
   return sheet;
 }
 
-// ฟังก์ชันสร้างหรือดึงโฟลเดอร์ "อ้อยตกหล่น2569/70" ในโฟลเดอร์เดียวกับ Google Sheet
+// ฟังก์ชันสร้างหรือดึงโฟลเดอร์ "อ้อยตกหล่น2569/70" ในโฟลเดอร์เดียวกับ Google Sheet (พร้อม Cache)
 function getOrCreateFallenCaneFolder(parentFolder) {
+  const cache = CacheService.getScriptCache();
+  const cachedId = cache.get("fallen_root_folder_id");
+  if (cachedId) {
+    try {
+      return DriveApp.getFolderById(cachedId);
+    } catch (e) {}
+  }
   const folders = parentFolder.getFoldersByName(FALLEN_CANE_FOLDER_NAME);
   if (folders.hasNext()) {
-    return folders.next();
+    const f = folders.next();
+    cache.put("fallen_root_folder_id", f.getId(), 21600);
+    return f;
   }
   const newFolder = parentFolder.createFolder(FALLEN_CANE_FOLDER_NAME);
-  newFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  try {
+    newFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (e) {}
+  cache.put("fallen_root_folder_id", newFolder.getId(), 21600);
   return newFolder;
 }
 
-// ฟังก์ชันสร้างหรือดึง "โฟลเดอร์รายวัน (Daily Folder)"
+// ฟังก์ชันสร้างหรือดึง "โฟลเดอร์รายวัน (Daily Folder)" พร้อม Cache ลดเวลาค้นหา Drive
 function getOrCreateDailyFolder(parentFolder, dateStr, thaiDateFormatted) {
   let dailyFolderName = "";
   if (thaiDateFormatted && thaiDateFormatted.toString().trim() !== "") {
@@ -151,12 +170,26 @@ function getOrCreateDailyFolder(parentFolder, dateStr, thaiDateFormatted) {
     dailyFolderName = "วันที่ " + Utilities.formatDate(new Date(), "GMT+7", "yyyy-MM-dd");
   }
 
+  const cache = CacheService.getScriptCache();
+  const cacheKey = "daily_" + parentFolder.getId() + "_" + dailyFolderName;
+  const cachedId = cache.get(cacheKey);
+  if (cachedId) {
+    try {
+      return DriveApp.getFolderById(cachedId);
+    } catch (e) {}
+  }
+
   const subFolders = parentFolder.getFoldersByName(dailyFolderName);
   if (subFolders.hasNext()) {
-    return subFolders.next();
+    const existing = subFolders.next();
+    cache.put(cacheKey, existing.getId(), 21600);
+    return existing;
   }
   const newDailyFolder = parentFolder.createFolder(dailyFolderName);
-  newDailyFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  try {
+    newDailyFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (e) {}
+  cache.put(cacheKey, newDailyFolder.getId(), 21600);
   return newDailyFolder;
 }
 
@@ -176,7 +209,9 @@ function saveImageToDrive(folder, base64Data, filename) {
     const decodedBytes = Utilities.base64Decode(parts[1]);
     const blob = Utilities.newBlob(decodedBytes, contentType, filename);
     const file = folder.createFile(blob);
-    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    try {
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (shareErr) {}
     return file.getUrl();
   } catch (err) {
     Logger.log("Save image error: " + err.toString());
@@ -226,29 +261,29 @@ function isDriveFileActive(url) {
   }
 }
 
-// จัดการคำขอแบบ POST (บันทึก / แก้ไข / ลบ)
+// จัดการคำขอแบบ POST (อัปโหลดรูปก่อน แล้วค่อย Lock เฉพาะตอนเขียนลงชีต เพื่อลดการค้างเมื่อส่งพร้อมกันหลายสถานี)
 function doPost(e) {
   const lock = LockService.getScriptLock();
-  lock.tryLock(30000);
-  
+  let hasLock = false;
+
   try {
     const postData = JSON.parse(e.postData.contents);
     const action = postData.action || "addRecord";
     const spreadsheet = getSpreadsheet();
     const parentFolder = getSheetParentFolder();
-    
+
     // 1. เพิ่มข้อมูลสถานการณ์ขนถ่าย (Add Record)
     if (action === "addRecord") {
-      const { sheet } = getOrCreateSheet(spreadsheet);
       const rec = postData.record;
       const dailyFolder = getOrCreateDailyFolder(parentFolder, rec.dateStr, rec.thaiDateFormatted);
-      
+
       let scaleUrl = "";
       let craneUrl = "";
       const timeClean = (rec.timeSlot || "").replace(/[\s\:]/g, "_");
       const stationClean = (rec.stationName || "สถานี").replace(/[\s\/]/g, "_");
       const recordId = rec.id || ("REC-" + Date.now());
 
+      // อัปโหลดรูปลง Drive นอก Lock เพื่อให้หลายสถานีอัปโหลดพร้อมกันได้เร็วขึ้น
       if (rec.scaleImageUrl) {
         const scaleName = rec.scaleImageName || ("ตาชั่ง_" + stationClean + "_" + timeClean + "_" + recordId + ".jpg");
         scaleUrl = saveImageToDrive(dailyFolder, rec.scaleImageUrl, scaleName);
@@ -257,7 +292,26 @@ function doPost(e) {
         const craneName = rec.craneImageName || ("เครน_" + stationClean + "_" + timeClean + "_" + recordId + ".jpg");
         craneUrl = saveImageToDrive(dailyFolder, rec.craneImageUrl, craneName);
       }
-      
+
+      hasLock = lock.tryLock(15000);
+      const { sheet } = getOrCreateSheet(spreadsheet);
+
+      // ป้องกันการบันทึกซ้ำเมื่อระบบส่งซ้ำอัตโนมัติ (Deduplicate by ID)
+      const lastRow = sheet.getLastRow();
+      if (lastRow > 1) {
+        const idValues = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+        for (let i = idValues.length - 1; i >= 0; i--) {
+          if (String(idValues[i][0]).trim() == String(recordId).trim()) {
+            return ContentService.createTextOutput(JSON.stringify({
+              status: "success",
+              message: "บันทึกข้อมูลนี้ไว้แล้ว",
+              scaleUrl: scaleUrl,
+              craneUrl: craneUrl
+            })).setMimeType(ContentService.MimeType.JSON);
+          }
+        }
+      }
+
       const newRow = [
         recordId,
         rec.thaiDateFormatted || "",
@@ -271,7 +325,7 @@ function doPost(e) {
         new Date().toLocaleString("th-TH")
       ];
       sheet.appendRow(newRow);
-      
+
       return ContentService.createTextOutput(JSON.stringify({
         status: "success",
         message: "บันทึกข้อมูลและรูปภาพลง Google Drive สำเร็จ",
@@ -281,37 +335,41 @@ function doPost(e) {
         craneUrl: craneUrl
       })).setMimeType(ContentService.MimeType.JSON);
     }
-    
+
     // 2. แก้ไขข้อมูลสถานการณ์ขนถ่าย (Update Record)
     if (action === "updateRecord") {
-      const { sheet } = getOrCreateSheet(spreadsheet);
       const rec = postData.record;
+      const dailyFolder = getOrCreateDailyFolder(parentFolder, rec.dateStr, rec.thaiDateFormatted);
+      const timeClean = (rec.timeSlot || "").replace(/[\s\:]/g, "_");
+      const stationClean = (rec.stationName || "สถานี").replace(/[\s\/]/g, "_");
+
+      let newScaleUrl = "";
+      let newCraneUrl = "";
+      if (rec.scaleImageUrl && rec.scaleImageUrl.startsWith("data:image")) {
+        const scaleName = rec.scaleImageName || ("ตาชั่ง_" + stationClean + "_" + timeClean + "_" + rec.id + ".jpg");
+        newScaleUrl = saveImageToDrive(dailyFolder, rec.scaleImageUrl, scaleName);
+      }
+      if (rec.craneImageUrl && rec.craneImageUrl.startsWith("data:image")) {
+        const craneName = rec.craneImageName || ("เครน_" + stationClean + "_" + timeClean + "_" + rec.id + ".jpg");
+        newCraneUrl = saveImageToDrive(dailyFolder, rec.craneImageUrl, craneName);
+      }
+
+      hasLock = lock.tryLock(15000);
+      const { sheet } = getOrCreateSheet(spreadsheet);
       const data = sheet.getDataRange().getValues();
       let foundRow = -1;
-      
+
       for (let i = 1; i < data.length; i++) {
         if (data[i][0] == rec.id) {
           foundRow = i + 1;
           break;
         }
       }
-      
-      if (foundRow > 0) {
-        let scaleUrl = data[foundRow - 1][6];
-        let craneUrl = data[foundRow - 1][7];
-        const dailyFolder = getOrCreateDailyFolder(parentFolder, rec.dateStr, rec.thaiDateFormatted);
-        const timeClean = (rec.timeSlot || "").replace(/[\s\:]/g, "_");
-        const stationClean = (rec.stationName || "สถานี").replace(/[\s\/]/g, "_");
 
-        if (rec.scaleImageUrl && rec.scaleImageUrl.startsWith("data:image")) {
-          const scaleName = rec.scaleImageName || ("ตาชั่ง_" + stationClean + "_" + timeClean + "_" + rec.id + ".jpg");
-          scaleUrl = saveImageToDrive(dailyFolder, rec.scaleImageUrl, scaleName);
-        }
-        if (rec.craneImageUrl && rec.craneImageUrl.startsWith("data:image")) {
-          const craneName = rec.craneImageName || ("เครน_" + stationClean + "_" + timeClean + "_" + rec.id + ".jpg");
-          craneUrl = saveImageToDrive(dailyFolder, rec.craneImageUrl, craneName);
-        }
-        
+      if (foundRow > 0) {
+        const scaleUrl = newScaleUrl || (rec.scaleImageUrl ? data[foundRow - 1][6] : "-");
+        const craneUrl = newCraneUrl || (rec.craneImageUrl ? data[foundRow - 1][7] : "-");
+
         sheet.getRange(foundRow, 2, 1, 9).setValues([[
           rec.thaiDateFormatted || "",
           rec.timeSlot || "",
@@ -323,7 +381,7 @@ function doPost(e) {
           rec.recordedBy || "ผู้บันทึก",
           new Date().toLocaleString("th-TH") + " (แก้ไข)"
         ]]);
-        
+
         return ContentService.createTextOutput(JSON.stringify({
           status: "success",
           message: "แก้ไขข้อมูลและบันทึกรูปภาพเรียบร้อยแล้ว",
@@ -334,10 +392,9 @@ function doPost(e) {
         })).setMimeType(ContentService.MimeType.JSON);
       }
     }
-    
+
     // 3. ลบข้อมูลสถานการณ์ขนถ่าย (Delete Record + ลบรูปใน Drive)
     if (action === "deleteRecord") {
-      const { sheet } = getOrCreateSheet(spreadsheet);
       const recObj = postData.record || {};
       const recordId = postData.id || postData.recordId || recObj.id || recObj.recordId;
       if (!recordId) {
@@ -349,6 +406,8 @@ function doPost(e) {
       if (recObj.scaleImageUrl) trashDriveFileByUrl(recObj.scaleImageUrl);
       if (recObj.craneImageUrl) trashDriveFileByUrl(recObj.craneImageUrl);
 
+      hasLock = lock.tryLock(15000);
+      const { sheet } = getOrCreateSheet(spreadsheet);
       const data = sheet.getDataRange().getValues();
       for (let i = 1; i < data.length; i++) {
         if (String(data[i][0]).trim() == String(recordId).trim()) {
@@ -369,13 +428,23 @@ function doPost(e) {
 
     // 4. บันทึกข้อมูลรายงานอ้อยตกหล่น (Add Fallen Cane Record)
     if (action === "addFallenCaneRecord") {
-      const fallenSheet = getOrCreateFallenCaneSheet(spreadsheet);
       const fallenRootFolder = getOrCreateFallenCaneFolder(parentFolder);
       const rec = postData.record;
       const dailyFolder = getOrCreateDailyFolder(fallenRootFolder, rec.dateStr, rec.thaiDateFormatted);
 
       const recordId = rec.id || ("FALLEN-" + Date.now());
-      // ป้องกันการบันทึกซ้ำสำหรับ ID เดิม
+      let imageUrl = "";
+      const stationClean = (rec.stationName || "สถานี").replace(/[\s\/]/g, "_");
+
+      if (rec.imageUrl && rec.imageUrl.startsWith("data:image")) {
+        const imgName = rec.imageName || ("อ้อยตกหล่น_" + stationClean + "_" + recordId + ".jpg");
+        imageUrl = saveImageToDrive(dailyFolder, rec.imageUrl, imgName);
+      } else if (rec.imageUrl && rec.imageUrl.startsWith("http")) {
+        imageUrl = rec.imageUrl;
+      }
+
+      hasLock = lock.tryLock(15000);
+      const fallenSheet = getOrCreateFallenCaneSheet(spreadsheet);
       const existingData = fallenSheet.getDataRange().getValues();
       for (let i = 1; i < existingData.length; i++) {
         if (String(existingData[i][0]).trim() == String(recordId).trim()) {
@@ -386,16 +455,6 @@ function doPost(e) {
             recordId: recordId
           })).setMimeType(ContentService.MimeType.JSON);
         }
-      }
-
-      let imageUrl = "";
-      const stationClean = (rec.stationName || "สถานี").replace(/[\s\/]/g, "_");
-
-      if (rec.imageUrl && rec.imageUrl.startsWith("data:image")) {
-        const imgName = rec.imageName || ("อ้อยตกหล่น_" + stationClean + "_" + recordId + ".jpg");
-        imageUrl = saveImageToDrive(dailyFolder, rec.imageUrl, imgName);
-      } else if (rec.imageUrl && rec.imageUrl.startsWith("http")) {
-        imageUrl = rec.imageUrl;
       }
 
       const newRow = [
@@ -421,7 +480,6 @@ function doPost(e) {
 
     // 5. ลบรายงานอ้อยตกหล่น (Delete Fallen Cane Record + ลบรูปใน Drive)
     if (action === "deleteFallenCaneRecord") {
-      const fallenSheet = getOrCreateFallenCaneSheet(spreadsheet);
       const recObj = postData.record || {};
       const recordId = postData.id || postData.recordId || recObj.id || recObj.recordId;
       if (!recordId) {
@@ -433,6 +491,8 @@ function doPost(e) {
       if (recObj.imageUrl) trashDriveFileByUrl(recObj.imageUrl);
       if (recObj.driveUrl) trashDriveFileByUrl(recObj.driveUrl);
 
+      hasLock = lock.tryLock(15000);
+      const fallenSheet = getOrCreateFallenCaneSheet(spreadsheet);
       const data = fallenSheet.getDataRange().getValues();
       for (let i = 1; i < data.length; i++) {
         if (String(data[i][0]).trim() == String(recordId).trim()) {
@@ -452,6 +512,7 @@ function doPost(e) {
 
     // 6. บันทึกการตั้งค่าสถานีขนถ่าย (Save Station Config)
     if (action === "saveStationConfig") {
+      hasLock = lock.tryLock(15000);
       const cfgSheet = getOrCreateStationConfigSheet(spreadsheet);
       const cfgPayload = postData.record || postData.config || {};
       const jsonStr = JSON.stringify({
@@ -478,19 +539,23 @@ function doPost(e) {
         message: "บันทึกการตั้งค่าสถานีขนถ่ายเรียบร้อย"
       })).setMimeType(ContentService.MimeType.JSON);
     }
-    
+
     return ContentService.createTextOutput(JSON.stringify({
       status: "error",
       message: "ไม่พบคำสั่งที่ต้องการ: " + action
     })).setMimeType(ContentService.MimeType.JSON);
-    
+
   } catch (error) {
     return ContentService.createTextOutput(JSON.stringify({
       status: "error",
       message: error.toString()
     })).setMimeType(ContentService.MimeType.JSON);
   } finally {
-    lock.releaseLock();
+    if (hasLock) {
+      try {
+        lock.releaseLock();
+      } catch (releaseErr) {}
+    }
   }
 }
 
