@@ -151,16 +151,14 @@ export function loadFallenCaneRecords(): FallenCaneRecord[] {
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
-        // แสดงเฉพาะรายการที่ซิงค์ลง Google Sheet และมีไฟล์ใน Google Drive แล้วเท่านั้น
         const realFallen = parsed.filter(
           (r: FallenCaneRecord) =>
             !r.id.startsWith('fallen-1') &&
             !r.id.startsWith('fallen-2') &&
             r.imageUrl !== SAMPLE_FALLEN_CANE_IMG &&
             !deletedFallenIds.has(r.id) &&
-            r.syncedToGoogleSheet === true &&
             typeof r.imageUrl === 'string' &&
-            r.imageUrl.startsWith('http')
+            (r.imageUrl.startsWith('http') || r.imageUrl.startsWith('data:image'))
         );
         return realFallen;
       }
@@ -180,9 +178,8 @@ export function saveFallenCaneRecords(records: FallenCaneRecord[]): void {
         !r.id.startsWith('fallen-2') &&
         r.imageUrl !== SAMPLE_FALLEN_CANE_IMG &&
         !deletedFallenIds.has(r.id) &&
-        r.syncedToGoogleSheet === true &&
         typeof r.imageUrl === 'string' &&
-        r.imageUrl.startsWith('http')
+        (r.imageUrl.startsWith('http') || r.imageUrl.startsWith('data:image'))
     );
     localStorage.setItem(FALLEN_CANE_STORAGE_KEY, JSON.stringify(cleanFallen));
   } catch (e) {

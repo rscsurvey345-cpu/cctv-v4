@@ -439,7 +439,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
               3. อัพโหลดรูปภาพ 2 รูป (ตาชั่ง และ เครน)
             </h3>
             <span className="text-xs text-slate-500">
-              บันทึกภาพลง Google Drive อัตโนมัติ
+              จัดเก็บรูปภาพลง Firebase อัตโนมัติ (รวดเร็ว)
             </span>
           </div>
 

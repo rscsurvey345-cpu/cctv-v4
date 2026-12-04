@@ -20,6 +20,8 @@ import {
   RefreshCw,
   Code2,
   Cloud,
+  Database,
+  Users,
 } from 'lucide-react';
 import { AppsScriptView } from './AppsScriptView';
 
@@ -36,6 +38,16 @@ interface StationSettingsProps {
   onSaveSyncConfig?: (cfg: GoogleSyncConfig) => void;
   onPushToCloud?: () => void;
   onPullFromCloud?: () => void;
+  onMigrateFromSheet?: () => void;
+  isMigrating?: boolean;
+  migrationStatus?: {
+    migratedAt: number;
+    recordsMigrated: number;
+    fallenCaneMigrated: number;
+  } | null;
+  authorizedEmails?: string[];
+  onUpdateAuthorizedEmails?: (emails: string[]) => void;
+  isAdmin?: boolean;
   isSyncing?: boolean;
   isRefreshing?: boolean;
   lastRefreshed?: string;
@@ -51,11 +63,19 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
   onSaveSyncConfig,
   onPushToCloud,
   onPullFromCloud,
+  onMigrateFromSheet,
+  isMigrating = false,
+  migrationStatus = null,
+  authorizedEmails = [],
+  onUpdateAuthorizedEmails,
+  isAdmin = false,
   isSyncing = false,
   isRefreshing = false,
   lastRefreshed = '',
   googleUserEmail,
 }) => {
+  const [newTeamEmail, setNewTeamEmail] = useState('');
+  const [teamEmailError, setTeamEmailError] = useState<string | null>(null);
   // New Station Form State
   const [newStationName, setNewStationName] = useState('');
   const [newStationGroupId, setNewStationGroupId] = useState<string>('');
@@ -521,57 +541,153 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
           </div>
         </div>
 
-        {/* Cross-device Cloud Sync Bar */}
-        <div className="mt-4 pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs text-slate-600">
-            <Cloud className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>
-              ซิงค์ข้อมูลสถานีและกลุ่มผ่าน Google Sheet เพื่อให้อุปกรณ์ทุกเครื่องใช้งานรายการเดียวกัน
-              {lastRefreshed ? ` (อัปเดตล่าสุด ${lastRefreshed})` : ''}
-            </span>
+        {/* Cross-device Firebase Sync & Migration Bar */}
+        <div className="mt-4 pt-4 border-t border-slate-100 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-slate-600">
+              <Cloud className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                ซิงค์ข้อมูลสถานี กลุ่ม และรายงานทั้งหมดแบบเรียลไทม์ผ่าน Google Firebase Firestore
+                {lastRefreshed ? ` (อัปเดตล่าสุด ${lastRefreshed})` : ''}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onMigrateFromSheet && (
+                <button
+                  type="button"
+                  onClick={onMigrateFromSheet}
+                  disabled={isMigrating}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <Database className={`w-3.5 h-3.5 text-amber-600 ${isMigrating ? 'animate-pulse' : ''}`} />
+                  <span>
+                    {isMigrating
+                      ? 'กำลังย้ายข้อมูล...'
+                      : migrationStatus
+                      ? 'นำเข้าข้อมูลจาก Google Sheet ซ้ำ'
+                      : 'ย้ายข้อมูลจาก Google Sheet เข้า Firebase'}
+                  </span>
+                </button>
+              )}
+              {onPushToCloud && (
+                <button
+                  type="button"
+                  onClick={onPushToCloud}
+                  disabled={isSyncing}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>{isSyncing ? 'กำลังบันทึก...' : 'ซิงค์ขึ้น Firebase ทุกเครื่อง'}</span>
+                </button>
+              )}
+              {syncConfig && onSaveSyncConfig && (
+                <button
+                  type="button"
+                  onClick={() => setShowAppsScriptPanel((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    showAppsScriptPanel
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  <Code2 className="w-3.5 h-3.5" />
+                  <span>{showAppsScriptPanel ? 'ซ่อนฐานข้อมูลเดิม (Sheet)' : 'ตั้งค่าฐานข้อมูลเดิม (Sheet)'}</span>
+                </button>
+              )}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onPullFromCloud && (
-              <button
-                type="button"
-                onClick={onPullFromCloud}
-                disabled={isRefreshing}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 text-teal-600 ${isRefreshing ? 'animate-spin' : ''}`} />
-                <span>{isRefreshing ? 'กำลังดึงข้อมูล...' : 'ดึงค่าจาก Cloud'}</span>
-              </button>
-            )}
-            {onPushToCloud && (
-              <button
-                type="button"
-                onClick={onPushToCloud}
-                disabled={isSyncing}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                <Cloud className="w-3.5 h-3.5" />
-                <span>{isSyncing ? 'กำลังซิงค์...' : 'ซิงค์ขึ้น Cloud ทุกเครื่อง'}</span>
-              </button>
-            )}
-            {syncConfig && onSaveSyncConfig && (
-              <button
-                type="button"
-                onClick={() => setShowAppsScriptPanel((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  showAppsScriptPanel
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
-                }`}
-              >
-                <Code2 className="w-3.5 h-3.5" />
-                <span>{showAppsScriptPanel ? 'ซ่อนการตั้งค่า Apps Script' : 'อัปเดตโค้ด Apps Script'}</span>
-              </button>
-            )}
-          </div>
+
+          {migrationStatus && (
+            <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                ย้ายข้อมูลจาก Google Sheet เข้าสู่ Firebase แล้ว: รายงานสถานการณ์{' '}
+                <strong>{migrationStatus.recordsMigrated}</strong> รายการ, อ้อยตกหล่น{' '}
+                <strong>{migrationStatus.fallenCaneMigrated}</strong> รายการ
+              </span>
+              <span className="text-emerald-700">
+                {new Date(migrationStatus.migratedAt).toLocaleString('th-TH')}
+              </span>
+            </div>
+          )}
+
+          {isAdmin && onUpdateAuthorizedEmails && (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                  <Users className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>อีเมลทีมงานที่อนุญาตให้ร่วมดูและบันทึกข้อมูล Firebase ({authorizedEmails.length}/20)</span>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {authorizedEmails.map((em) => (
+                  <span
+                    key={em}
+                    className="inline-flex items-center gap-1 bg-white border border-slate-200 text-slate-700 text-[11px] px-2.5 py-1 rounded-lg"
+                  >
+                    <span>{em}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateAuthorizedEmails(authorizedEmails.filter((item) => item !== em))
+                      }
+                      className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                      title="ลบสิทธิ์อีเมลนี้"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+                {authorizedEmails.length === 0 && (
+                  <span className="text-[11px] text-slate-400">
+                    ยังไม่ได้เพิ่มอีเมลทีมงานอื่น (ผู้ดูแลระบบหลักสามารถใช้งานได้ทุกอุปกรณ์)
+                  </span>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="email"
+                  value={newTeamEmail}
+                  onChange={(e) => {
+                    setNewTeamEmail(e.target.value);
+                    if (teamEmailError) setTeamEmailError(null);
+                  }}
+                  placeholder="เพิ่มอีเมล Google ของเจ้าหน้าที่ เช่น staff@gmail.com..."
+                  className="flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 outline-hidden focus:border-emerald-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleaned = newTeamEmail.trim().toLowerCase();
+                    if (!cleaned || !cleaned.includes('@')) {
+                      setTeamEmailError('กรุณากรอกอีเมลให้ถูกต้อง');
+                      return;
+                    }
+                    if (authorizedEmails.includes(cleaned)) {
+                      setTeamEmailError('อีเมลนี้อยู่ในรายการแล้ว');
+                      return;
+                    }
+                    if (authorizedEmails.length >= 20) {
+                      setTeamEmailError('เพิ่มได้สูงสุด 20 อีเมล');
+                      return;
+                    }
+                    onUpdateAuthorizedEmails([...authorizedEmails, cleaned]);
+                    setNewTeamEmail('');
+                    setTeamEmailError(null);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  เพิ่มสิทธิ์
+                </button>
+              </div>
+              {teamEmailError && (
+                <p className="text-[11px] text-rose-600">{teamEmailError}</p>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Optional Inline Apps Script Configuration & Code Updater */}
+      {/* Optional Legacy Google Sheet Configuration & Migration Reference */}
       {showAppsScriptPanel && syncConfig && onSaveSyncConfig && (
         <div className="bg-slate-50 rounded-2xl border border-slate-200 p-4 sm:p-5">
           <AppsScriptView

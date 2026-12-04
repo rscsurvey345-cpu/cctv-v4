@@ -8,31 +8,18 @@ import {
   StationGroup,
 } from './types';
 import {
-  loadRecords,
   saveRecords,
-  loadFallenCaneRecords,
   saveFallenCaneRecords,
   loadSyncConfig,
   saveSyncConfig,
-  addDeletedRecordId,
-  addDeletedFallenCaneId,
   loadStationItems,
   saveStationItems,
   loadStationGroups,
   saveStationGroups,
-  loadStationConfigUpdatedAt,
   saveStationConfigUpdatedAt,
   resetStationsToDefault,
-  isStationConfigCustomized,
-  DEFAULT_SCRIPT_WEBHOOK_URL,
-  TARGET_SPREADSHEET_ID,
 } from './lib/storage';
-import {
-  fetchRecordsFromGoogleSheet,
-  mergeRecordsForDate,
-  mergeLocalAndCloudFallenCaneRecords,
-} from './lib/syncSheet';
-import { getCurrentThaiDate, toThaiDateFormatted } from './constants/stations';
+import { getCurrentThaiDate } from './constants/stations';
 import { Header } from './components/Header';
 import { RecordForm } from './components/RecordForm';
 import { FallenCaneForm } from './components/FallenCaneForm';
@@ -40,23 +27,51 @@ import { RecordTable } from './components/RecordTable';
 import { Dashboard } from './components/Dashboard';
 import { StationSettings } from './components/StationSettings';
 import { AppsScriptView } from './components/AppsScriptView';
-import { initAuth, googleSignIn, getAccessToken } from './lib/firebase';
+import { initAuth, googleSignIn } from './lib/firebase';
 import {
-  createSugarcaneSheet,
-  createDriveFolder,
-  createDailyDriveFolder,
-  createFallenCaneDailyDriveFolder,
-  uploadBase64ImageToDrive,
-  appendRecordToSheet,
-  getSpreadsheetParentFolderId,
-  appendFallenCaneRecordToGoogleSheetDirect,
-  fetchFallenCaneRecordsFromGoogleSheetApi,
-  deleteRecordFromGoogleSheetDirect,
-  saveStationConfigToGoogleSheetDirect,
-  fetchStationConfigFromGoogleSheetDirect,
-} from './lib/googleApi';
+  isAdminUser,
+  createStationRecordInFirestore,
+  updateStationRecordInFirestore,
+  deleteStationRecordInFirestore,
+  createFallenCaneRecordInFirestore,
+  deleteFallenCaneRecordInFirestore,
+  saveStationConfigInFirestore,
+  subscribeStationRecordsScope,
+  subscribeFallenCaneRecords,
+  subscribeStationConfig,
+  getMigrationMeta,
+} from './lib/firestoreDb';
+import { migrateAllFromGoogleSheetToFirebase } from './lib/migration';
 import { User } from 'firebase/auth';
-import { FileSpreadsheet, HardDrive, CheckCircle2, AlertCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  AlertCircle,
+  LogIn,
+  Flame,
+  RefreshCw,
+} from 'lucide-react';
+
+function extractFriendlyError(err: unknown, fallback: string): string {
+  if (!err) return fallback;
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.error) {
+      if (String(parsed.error).includes('Missing or insufficient permissions')) {
+        return `บัญชี ${parsed.authInfo?.email || 'ปัจจุบัน'} ยังไม่มีสิทธิ์เข้าถึงหรือแก้ไขข้อมูลส่วนนี้ กรุณาติดต่อผู้ดูแลระบบ`;
+      }
+      return String(parsed.error);
+    }
+  } catch {
+    // Plain string message
+  }
+  return raw || fallback;
+}
+
+function formatNowTime(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} น.`;
+}
 
 export default function App() {
   const [currentTab, setCurrentTab] = useState<ViewTab>('record');
@@ -64,789 +79,417 @@ export default function App() {
   const [fallenCaneRecords, setFallenCaneRecords] = useState<FallenCaneRecord[]>([]);
   const [stations, setStations] = useState<StationItem[]>(() => loadStationItems());
   const [stationGroups, setStationGroups] = useState<StationGroup[]>(() => loadStationGroups());
+  const [authorizedEmails, setAuthorizedEmails] = useState<string[]>([]);
   const [syncConfig, setSyncConfig] = useState<GoogleSyncConfig>(() => loadSyncConfig());
+
   const [user, setUser] = useState<User | null>(null);
-  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isLoadingTableDate, setIsLoadingTableDate] = useState<boolean>(false);
   const [tableDate, setTableDate] = useState<string>(() => getCurrentThaiDate().dateStr);
+  const [recordScope, setRecordScope] = useState<{ dateStr?: string; loadAll?: boolean }>(() => ({
+    dateStr: getCurrentThaiDate().dateStr,
+  }));
   const [lastRefreshed, setLastRefreshed] = useState<string>('');
+  const [isMigrating, setIsMigrating] = useState<boolean>(false);
+  const [migrationStatus, setMigrationStatus] = useState<{
+    migratedAt: number;
+    recordsMigrated: number;
+    fallenCaneMigrated: number;
+  } | null>(null);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
   const [notification, setNotification] = useState<{
     type: 'success' | 'info' | 'error';
     message: string;
   } | null>(null);
 
-  const localStationWriteUntilRef = useRef<number>(0);
+  const authorizedEmailsRef = useRef<string[]>([]);
+  const hasCheckedMigrationRef = useRef<string | null>(null);
   const stationSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const stationVerifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hasAutoSeededStationRef = useRef<boolean>(false);
-  const activeFetchDateRef = useRef<string>(getCurrentThaiDate().dateStr);
-  const loadedDatesRef = useRef<Set<string>>(new Set());
-  const allDatesLoadedRef = useRef<boolean>(false);
-  const lastAutoRetryRef = useRef<Map<string, number>>(new Map());
+  const notifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const showNotification = (
-    message: string,
-    type: 'success' | 'info' | 'error' = 'success'
-  ) => {
-    setNotification({ type, message });
-    setTimeout(() => setNotification(null), 4500);
-  };
+  if (fatalError) {
+    throw fatalError;
+  }
 
-  // Pull latest records live from Google Sheets (scoped to today or requested date so table loads fast)
-  const refreshFromGoogleSheet = useCallback(
-    async (showToast = false, targetDateOverride?: string) => {
-      const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-      if (!targetWebhook) return;
-
-      const scopeDate =
-        targetDateOverride || activeFetchDateRef.current || getCurrentThaiDate().dateStr;
-
-      setIsRefreshing(true);
-      try {
-        const res = await fetchRecordsFromGoogleSheet(targetWebhook, { dateStr: scopeDate });
-        if (res.success) {
-          let pendingRetryRecords: StationRecord[] = [];
-          setRecords((prev) => {
-            const merged = mergeRecordsForDate(prev, res.records, scopeDate);
-            saveRecords(merged);
-            const nowMs = Date.now();
-            pendingRetryRecords = merged.filter(
-              (r) =>
-                !r.syncedToGoogleSheet &&
-                nowMs - (r.updatedAt || r.createdAt) > 12000 &&
-                nowMs - (lastAutoRetryRef.current.get(r.id) || 0) > 30000
-            );
-            return merged;
-          });
-          if (pendingRetryRecords.length > 0) {
-            for (const recToRetry of pendingRetryRecords) {
-              lastAutoRetryRef.current.set(recToRetry.id, Date.now());
-              fetch(targetWebhook, {
-                method: 'POST',
-                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({
-                  action: 'addRecord',
-                  id: recToRetry.id,
-                  recordId: recToRetry.id,
-                  record: recToRetry,
-                }),
-                mode: 'no-cors',
-              }).catch(() => {});
-            }
-          }
-          if (scopeDate === 'all') {
-            allDatesLoadedRef.current = true;
-          } else {
-            loadedDatesRef.current.add(scopeDate);
-          }
-
-          // Authoritatively reconcile fallen cane records against Google Sheet & Google Drive (even if empty [])
-          setFallenCaneRecords((prev) => {
-            const mergedFallen = mergeLocalAndCloudFallenCaneRecords(
-              prev,
-              res.fallenCaneRecords || []
-            );
-            saveFallenCaneRecords(mergedFallen);
-            return mergedFallen;
-          });
-
-          const localCfgUpdatedAt = loadStationConfigUpdatedAt();
-          let latestCloudCfg = res.stationConfig;
-
-          // If signed in with Google, also check Google Sheets API directly for fallen cane & station config
-          const token = accessToken || (await getAccessToken());
-          if (token) {
-            try {
-              const directFallen = await fetchFallenCaneRecordsFromGoogleSheetApi(
-                token,
-                TARGET_SPREADSHEET_ID
-              );
-              if (directFallen && directFallen.length > 0 && (!res.fallenCaneRecords || res.fallenCaneRecords.length === 0)) {
-                setFallenCaneRecords((prev) => {
-                  const mergedFallen = mergeLocalAndCloudFallenCaneRecords(prev, directFallen);
-                  saveFallenCaneRecords(mergedFallen);
-                  return mergedFallen;
-                });
-              }
-
-              const directCfg = await fetchStationConfigFromGoogleSheetDirect(
-                token,
-                TARGET_SPREADSHEET_ID
-              );
-              if (
-                directCfg &&
-                (!latestCloudCfg || (directCfg.updatedAt || 0) >= (latestCloudCfg.updatedAt || 0))
-              ) {
-                latestCloudCfg = directCfg;
-              }
-            } catch (apiErr) {
-              console.warn('Direct Google Sheet API check:', apiErr);
-            }
-          }
-
-          if (
-            latestCloudCfg &&
-            Array.isArray(latestCloudCfg.stations) &&
-            latestCloudCfg.stations.length > 0
-          ) {
-            hasAutoSeededStationRef.current = true;
-            const cloudTs = latestCloudCfg.updatedAt || 0;
-            const inLocalWriteGrace = !showToast && Date.now() < localStationWriteUntilRef.current;
-
-            // Cloud Google Sheet is the authoritative single source of truth across all devices
-            if (!inLocalWriteGrace) {
-              const normalizedStations = [...latestCloudCfg.stations]
-                .sort((a, b) => a.order - b.order)
-                .map((s, idx) => ({ ...s, order: idx }));
-              const normalizedGroups = Array.isArray(latestCloudCfg.groups)
-                ? [...latestCloudCfg.groups]
-                    .sort((a, b) => a.order - b.order)
-                    .map((g, idx) => ({ ...g, order: idx }))
-                : [];
-              setStations(normalizedStations);
-              saveStationItems(normalizedStations);
-              setStationGroups(normalizedGroups);
-              saveStationGroups(normalizedGroups);
-              if (cloudTs > 0) {
-                saveStationConfigUpdatedAt(cloudTs);
-              }
-            }
-          } else if (
-            !hasAutoSeededStationRef.current &&
-            Date.now() >= localStationWriteUntilRef.current
-          ) {
-            // Cloud has no station config yet: if this device has customized stations/groups, seed Cloud once
-            const localStations = loadStationItems();
-            const localGroups = loadStationGroups();
-            const localTs = loadStationConfigUpdatedAt();
-            if (localTs > 0 || isStationConfigCustomized(localStations, localGroups)) {
-              hasAutoSeededStationRef.current = true;
-              localStationWriteUntilRef.current = Date.now() + 8000;
-              const seedPayload = {
-                stations: localStations,
-                groups: localGroups,
-                updatedAt: Date.now(),
-              };
-              if (token) {
-                saveStationConfigToGoogleSheetDirect(
-                  token,
-                  TARGET_SPREADSHEET_ID,
-                  seedPayload
-                ).catch((err) => console.warn('Direct seed station config error:', err));
-              }
-              fetch(targetWebhook, {
-                method: 'POST',
-                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({
-                  action: 'saveStationConfig',
-                  id: 'station_config_v1',
-                  recordId: 'station_config_v1',
-                  record: seedPayload,
-                }),
-                mode: 'no-cors',
-              }).catch((err) => console.warn('Seed station config webhook error:', err));
-            }
-          }
-
-          const now = new Date();
-          const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} น.`;
-          setLastRefreshed(timeStr);
-
-          if (showToast) {
-            const toastText =
-              scopeDate === 'all'
-                ? `ดึงข้อมูลล่าสุดจาก Google Sheets สำเร็จ (${res.total} รายการ)`
-                : `ดึงข้อมูลวันที่ ${toThaiDateFormatted(scopeDate)} สำเร็จ (${res.total} รายการ)`;
-            showNotification(toastText, 'success');
-          }
-        } else if (showToast && !res.success) {
-          showNotification(res.message || 'ไม่สามารถดึงข้อมูลได้', 'error');
-        }
-      } catch (err: any) {
-        console.warn('Sync error:', err);
-        if (showToast) {
-          showNotification('เกิดข้อผิดพลาดในการดึงข้อมูลจาก Google Sheets', 'error');
-        }
-      } finally {
-        setIsRefreshing(false);
-      }
+  const showNotification = useCallback(
+    (message: string, type: 'success' | 'info' | 'error' = 'success') => {
+      setNotification({ type, message });
+      if (notifyTimerRef.current) clearTimeout(notifyTimerRef.current);
+      notifyTimerRef.current = setTimeout(() => setNotification(null), 5000);
     },
-    [syncConfig.scriptWebhookUrl, accessToken]
+    []
   );
 
-  // Switch selected calendar date in Data Table and load that date's records on demand
-  const handleSelectTableDate = useCallback(
-    async (nextDate: string) => {
-      setTableDate(nextDate);
-      activeFetchDateRef.current = nextDate;
-      setIsLoadingTableDate(true);
+  // 1. Listen to Firebase Auth state
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (currentUser) => {
+        setUser(currentUser);
+        setAuthReady(true);
+      },
+      () => {
+        setUser(null);
+        setAuthReady(true);
+        hasCheckedMigrationRef.current = null;
+        setRecords([]);
+        setFallenCaneRecords([]);
+      }
+    );
+    return () => {
+      unsubscribe();
+      if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
+      if (notifyTimerRef.current) clearTimeout(notifyTimerRef.current);
+    };
+  }, []);
+
+  const handleSignInPrompt = useCallback(async () => {
+    setIsLoggingIn(true);
+    try {
+      await googleSignIn();
+      showNotification('เข้าสู่ระบบ Google และเชื่อมต่อ Firebase สำเร็จ', 'success');
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        showNotification('ยกเลิกการเข้าสู่ระบบ Google', 'info');
+      } else {
+        showNotification(
+          'ไม่สามารถเข้าสู่ระบบ Google ได้ กรุณาอนุญาตป๊อปอัปแล้วลองใหม่อีกครั้ง',
+          'error'
+        );
+      }
+    } finally {
+      setIsLoggingIn(false);
+    }
+  }, [showNotification]);
+
+  // 2. Manual & Automatic Google Sheet -> Firebase Migration
+  const runMigrationFromSheet = useCallback(
+    async (activeUser: User, force = false) => {
+      setIsMigrating(true);
       try {
-        await refreshFromGoogleSheet(false, nextDate);
+        const result = await migrateAllFromGoogleSheetToFirebase(activeUser, {
+          webhookUrl: syncConfig.scriptWebhookUrl,
+          authorizedEmails: authorizedEmailsRef.current,
+          force,
+        });
+
+        const latestMeta = await getMigrationMeta();
+        if (latestMeta) {
+          setMigrationStatus({
+            migratedAt: latestMeta.migratedAt,
+            recordsMigrated: latestMeta.recordsMigrated,
+            fallenCaneMigrated: latestMeta.fallenCaneMigrated,
+          });
+        }
+
+        if (result.success) {
+          showNotification(result.message, 'success');
+        } else {
+          showNotification(result.message, 'error');
+        }
+      } catch (err) {
+        showNotification(
+          extractFriendlyError(err, 'เกิดข้อผิดพลาดในการย้ายข้อมูลเข้า Firebase'),
+          'error'
+        );
       } finally {
+        setIsMigrating(false);
+      }
+    },
+    [syncConfig.scriptWebhookUrl, showNotification]
+  );
+
+  // 3. Check migration status & auto-migrate existing Google Sheet data on first admin sign-in
+  useEffect(() => {
+    if (!authReady || !user) return;
+    if (hasCheckedMigrationRef.current === user.uid) return;
+    hasCheckedMigrationRef.current = user.uid;
+
+    let cancelled = false;
+    (async () => {
+      const meta = await getMigrationMeta();
+      if (cancelled) return;
+      if (meta && meta.migratedAt > 0) {
+        setMigrationStatus({
+          migratedAt: meta.migratedAt,
+          recordsMigrated: meta.recordsMigrated,
+          fallenCaneMigrated: meta.fallenCaneMigrated,
+        });
+      } else if (isAdminUser(user)) {
+        await runMigrationFromSheet(user, false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, runMigrationFromSheet]);
+
+  // 4. Realtime subscription: Shared Station & Group Config + Authorized Team Emails
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    const unsubscribe = subscribeStationConfig(
+      user,
+      (cfg) => {
+        if (!cfg) return;
+        if (Array.isArray(cfg.stations) && cfg.stations.length > 0) {
+          const normalizedStations = [...cfg.stations]
+            .sort((a, b) => a.order - b.order)
+            .map((s, idx) => ({ ...s, order: idx }));
+          setStations(normalizedStations);
+          saveStationItems(normalizedStations);
+        }
+        if (Array.isArray(cfg.groups)) {
+          const normalizedGroups = [...cfg.groups]
+            .sort((a, b) => a.order - b.order)
+            .map((g, idx) => ({ ...g, order: idx }));
+          setStationGroups(normalizedGroups);
+          saveStationGroups(normalizedGroups);
+        }
+        if (cfg.updatedAt > 0) {
+          saveStationConfigUpdatedAt(cfg.updatedAt);
+        }
+        const safeEmails = Array.isArray(cfg.authorizedEmails) ? cfg.authorizedEmails : [];
+        authorizedEmailsRef.current = safeEmails;
+        setAuthorizedEmails(safeEmails);
+        setLastRefreshed(formatNowTime());
+      },
+      (err) => {
+        setFatalError(err);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [authReady, user]);
+
+  // 5. Realtime subscription: Fallen Cane Records
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    const unsubscribe = subscribeFallenCaneRecords(
+      user,
+      (list) => {
+        setFallenCaneRecords(list);
+        saveFallenCaneRecords(list);
+        setLastRefreshed(formatNowTime());
+      },
+      (err) => {
+        setFatalError(err);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [authReady, user]);
+
+  // 6. Realtime subscription: Station Operational Records (scoped by active date or Dashboard all-period)
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    setIsLoadingTableDate(true);
+    const unsubscribe = subscribeStationRecordsScope(
+      user,
+      recordScope,
+      (list) => {
+        setRecords(list);
+        saveRecords(list);
         setIsLoadingTableDate(false);
+        setIsRefreshing(false);
+        setLastRefreshed(formatNowTime());
+      },
+      (err) => {
+        setIsLoadingTableDate(false);
+        setIsRefreshing(false);
+        setFatalError(err);
       }
-    },
-    [refreshFromGoogleSheet]
-  );
+    );
 
-  // On-demand loader for Dashboard when user switches date or selects monthly/all-season view
+    return () => unsubscribe();
+  }, [authReady, user, recordScope]);
+
+  // Scope handlers for Table & Dashboard
+  const handleSelectTableDate = useCallback((nextDate: string) => {
+    setTableDate(nextDate);
+    setRecordScope({ dateStr: nextDate });
+  }, []);
+
   const handleDashboardRequestScope = useCallback(
-    async (scope: { dateStr?: string; loadAll?: boolean }) => {
+    (scope: { dateStr?: string; loadAll?: boolean }) => {
       if (scope.loadAll) {
-        activeFetchDateRef.current = 'all';
-        if (!allDatesLoadedRef.current) {
-          await refreshFromGoogleSheet(false, 'all');
-        }
+        setRecordScope((prev) => (prev.loadAll ? prev : { loadAll: true }));
       } else if (scope.dateStr) {
-        activeFetchDateRef.current = scope.dateStr;
-        if (!allDatesLoadedRef.current && !loadedDatesRef.current.has(scope.dateStr)) {
-          await refreshFromGoogleSheet(false, scope.dateStr);
-        }
+        setRecordScope((prev) =>
+          !prev.loadAll && prev.dateStr === scope.dateStr ? prev : { dateStr: scope.dateStr }
+        );
       }
     },
-    [refreshFromGoogleSheet]
+    []
   );
 
   const handleTabChange = (tab: ViewTab) => {
     setCurrentTab(tab);
     if (tab === 'table') {
-      activeFetchDateRef.current = tableDate;
-      if (!loadedDatesRef.current.has(tableDate)) {
-        handleSelectTableDate(tableDate);
-      }
+      setRecordScope({ dateStr: tableDate });
     }
   };
 
-  // Initialize records and sync config + fetch live sheet data
-  useEffect(() => {
-    // 1. Instant load from local storage
-    const loaded = loadRecords();
-    setRecords(loaded);
-    const loadedFallen = loadFallenCaneRecords();
-    setFallenCaneRecords(loadedFallen);
-    setStations(loadStationItems());
-    setStationGroups(loadStationGroups());
-    const loadedConfig = loadSyncConfig();
-    setSyncConfig(loadedConfig);
-
-    // 2. Fetch live data immediately so mobile and PC show the exact same records
-    refreshFromGoogleSheet(false);
-
-    // 3. Periodic background poll every 25 seconds
-    const interval = setInterval(() => {
-      refreshFromGoogleSheet(false);
-    }, 25000);
-
-    // 4. Auto-refresh when tab gains focus (e.g. switching between phone & computer)
-    const handleFocus = () => {
-      refreshFromGoogleSheet(false);
-    };
-    window.addEventListener('focus', handleFocus);
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        refreshFromGoogleSheet(false);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-
-    return () => {
-      clearInterval(interval);
-      if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
-      if (stationVerifyTimerRef.current) clearTimeout(stationVerifyTimerRef.current);
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [refreshFromGoogleSheet]);
-
-  // Listen to Firebase Auth state
-  useEffect(() => {
-    const unsubscribe = initAuth(
-      (currentUser, token) => {
-        setUser(currentUser);
-        setAccessToken(token);
-      },
-      () => {
-        setUser(null);
-        setAccessToken(null);
-      }
-    );
-    return () => unsubscribe();
-  }, []);
-
-  // Sync a single record to Google Drive & Google Sheets (parallel uploads)
-  const syncRecordToGoogleServices = async (
-    rec: StationRecord,
-    token: string,
-    currentConfig: GoogleSyncConfig
-  ): Promise<Partial<StationRecord>> => {
-    let scaleDriveLink = '';
-    let craneDriveLink = '';
-    let updatedConfig = { ...currentConfig };
-
-    try {
-      // 1. Ensure Google Drive Root Folder exists (prefer same parent folder as the Spreadsheet)
-      let rootFolderId = updatedConfig.driveFolderId;
-      if (!rootFolderId) {
-        const parentId = await getSpreadsheetParentFolderId(token, TARGET_SPREADSHEET_ID);
-        if (parentId && parentId !== 'root') {
-          rootFolderId = parentId;
-        } else {
-          const folderRes = await createDriveFolder(token);
-          rootFolderId = folderRes.folderId;
-        }
-        updatedConfig.driveFolderId = rootFolderId;
-        updatedConfig.driveFolderName = 'สถานีขนถ่ายอ้อย_โรงงานน้ำตาลราชสีมา_2569-70';
-      }
-
-      // 1.1 Create or get Daily Subfolder under Root Folder
-      const dailyFolderName = `วันที่ ${rec.thaiDateFormatted || rec.dateStr}`;
-      const dailyFolderRes = await createDailyDriveFolder(token, rootFolderId, dailyFolderName);
-      const targetFolderId = dailyFolderRes.folderId;
-
-      // 2. Upload Scale & Crane images in PARALLEL
-      const [scaleUpload, craneUpload] = await Promise.all([
-        rec.scaleImageUrl && targetFolderId && rec.scaleImageUrl.startsWith('data:image')
-          ? uploadBase64ImageToDrive(
-              token,
-              targetFolderId,
-              rec.scaleImageName ||
-                `ตาชั่ง_${rec.stationName}_${rec.timeSlot.replace(/[\s\:]/g, '_')}.jpg`,
-              rec.scaleImageUrl
-            )
-          : Promise.resolve(null),
-        rec.craneImageUrl && targetFolderId && rec.craneImageUrl.startsWith('data:image')
-          ? uploadBase64ImageToDrive(
-              token,
-              targetFolderId,
-              rec.craneImageName ||
-                `เครน_${rec.stationName}_${rec.timeSlot.replace(/[\s\:]/g, '_')}.jpg`,
-              rec.craneImageUrl
-            )
-          : Promise.resolve(null),
-      ]);
-
-      if (scaleUpload) scaleDriveLink = scaleUpload.webViewLink;
-      if (craneUpload) craneDriveLink = craneUpload.webViewLink;
-
-      // 3. Ensure Google Sheet exists
-      let sheetId = updatedConfig.spreadsheetId || TARGET_SPREADSHEET_ID;
-      if (!sheetId) {
-        const sheetRes = await createSugarcaneSheet(token);
-        sheetId = sheetRes.spreadsheetId;
-        updatedConfig.spreadsheetId = sheetId;
-        updatedConfig.spreadsheetName = 'รายงานสถานการณ์สถานีขนถ่ายอ้อย_2569-70';
-      }
-
-      // 4. Append to Google Sheet
-      let appendedOk = false;
-      if (sheetId) {
-        appendedOk = await appendRecordToSheet(
-          token,
-          sheetId,
-          rec,
-          records.length + 1,
-          scaleDriveLink,
-          craneDriveLink
-        );
-      }
-
-      setSyncConfig(updatedConfig);
-      saveSyncConfig(updatedConfig);
-
-      return {
-        syncedToGoogleSheet: appendedOk,
-        ...(scaleDriveLink ? { scaleDriveId: scaleDriveLink, scaleImageUrl: scaleDriveLink } : {}),
-        ...(craneDriveLink ? { craneDriveId: craneDriveLink, craneImageUrl: craneDriveLink } : {}),
-      };
-    } catch (err: any) {
-      console.warn('Google direct sync notice:', err);
-      return { syncedToGoogleSheet: false };
+  const handleManualRefresh = async (showToast = true) => {
+    if (!user) {
+      showNotification('กรุณาเข้าสู่ระบบ Google เพื่อเชื่อมต่อ Firebase Firestore', 'info');
+      return;
     }
+    setIsRefreshing(true);
+    setRecordScope((prev) => ({ ...prev }));
+    setTimeout(() => {
+      setIsRefreshing(false);
+      setLastRefreshed(formatNowTime());
+      if (showToast) {
+        showNotification('ซิงค์ข้อมูลล่าสุดจาก Firebase Firestore เรียบร้อยแล้ว', 'success');
+      }
+    }, 500);
   };
 
-  // Sync to Google Apps Script Webhook with timeout and retry
-  const syncToAppsScriptWebhook = async (
-    action: string,
-    payload: any,
-    options?: { retries?: number; timeoutMs?: number }
-  ): Promise<boolean> => {
-    const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-    if (!targetWebhook) return false;
-    const maxRetries = options?.retries ?? (action === 'addRecord' || action === 'addFallenCaneRecord' ? 1 : 0);
-    const timeoutMs = options?.timeoutMs ?? 18000;
-
-    const id = typeof payload === 'string' ? payload : (payload?.id || payload?.recordId);
-    const record = typeof payload === 'object' ? payload : { id };
-    const bodyStr = JSON.stringify({
-      action,
-      id: id || (record && record.id) || '',
-      recordId: id || (record && record.id) || '',
-      record: record || { id: id || '' },
-    });
-
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        await fetch(targetWebhook, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: bodyStr,
-          mode: 'no-cors',
-          signal: controller.signal,
-        });
-        clearTimeout(timer);
-        return true;
-      } catch (err) {
-        clearTimeout(timer);
-        console.warn(`Apps Script webhook attempt ${attempt + 1} error:`, err);
-        if (attempt < maxRetries) {
-          await new Promise((r) => setTimeout(r, 800));
-        }
-      }
-    }
-    return false;
+  const ensureAuthenticatedUser = async (): Promise<User | null> => {
+    if (user) return user;
+    showNotification('กรุณาเข้าสู่ระบบ Google ก่อนบันทึกข้อมูลลง Firebase', 'info');
+    return null;
   };
 
-  // Save new record handler (instant local persistence + non-duplicated fast sync)
+  // --- CRUD Handlers (Firebase Firestore) ---
   const handleSaveRecord = async (
     newRecordData: Omit<StationRecord, 'id' | 'createdAt' | 'updatedAt'>
   ) => {
+    const activeUser = await ensureAuthenticatedUser();
+    if (!activeUser) return;
+
     setIsSyncing(true);
     try {
       const id = `REC-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-      let fullRecord: StationRecord = {
+      const fullRecord: StationRecord = {
         ...newRecordData,
         id,
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        syncedToGoogleSheet: false,
+        syncedToGoogleSheet: true,
       };
 
-      // 1. Immediately persist locally (with syncedToGoogleSheet: false so background polls never wipe it)
-      setRecords((prev) => {
-        const next = [fullRecord, ...prev];
-        saveRecords(next);
-        return next;
-      });
+      await createStationRecordInFirestore(fullRecord, activeUser, authorizedEmailsRef.current);
 
-      // 2. If signed in with Google, upload images in parallel & append directly via Google API
-      const currentToken = accessToken || (await getAccessToken());
-      if (currentToken) {
-        const syncUpdates = await syncRecordToGoogleServices(
-          fullRecord,
-          currentToken,
-          syncConfig
-        );
-        fullRecord = { ...fullRecord, ...syncUpdates };
-        if (syncUpdates.syncedToGoogleSheet) {
-          setRecords((prev) => {
-            const next = prev.map((r) => (r.id === fullRecord.id ? fullRecord : r));
-            saveRecords(next);
-            return next;
-          });
-        }
+      // Ensure active scope shows this date if user immediately views table
+      if (tableDate === fullRecord.dateStr) {
+        setRecordScope((prev) => (prev.loadAll ? prev : { dateStr: fullRecord.dateStr }));
       }
 
-      // 3. Only call Apps Script webhook if direct OAuth did NOT already save it (prevents double upload!)
-      //    Keep syncedToGoogleSheet: false until refreshFromGoogleSheet verifies the row is in Google Sheet.
-      let webhookDispatched = false;
-      const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-      if (targetWebhook && !fullRecord.syncedToGoogleSheet) {
-        webhookDispatched = await syncToAppsScriptWebhook('addRecord', fullRecord);
-      }
-
-      if (fullRecord.syncedToGoogleSheet || webhookDispatched) {
-        showNotification(`บันทึกข้อมูล ${fullRecord.stationName} และจัดเก็บรูปภาพเรียบร้อยแล้ว`);
-      } else {
-        showNotification(
-          `บันทึก ${fullRecord.stationName} ลงเครื่องแล้ว ระบบจะซิงค์ขึ้น Google Sheet ให้อัตโนมัติ`,
-          'info'
-        );
-      }
-
-      // Verify & replace base64 with Drive links once Apps Script finishes writing
-      setTimeout(() => {
-        refreshFromGoogleSheet(false, fullRecord.dateStr);
-      }, 2800);
-      setTimeout(() => {
-        refreshFromGoogleSheet(false, fullRecord.dateStr);
-      }, 7000);
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  // Update existing record handler
-  const handleUpdateRecord = (updated: StationRecord) => {
-    const newRecords = records.map((r) => (r.id === updated.id ? updated : r));
-    setRecords(newRecords);
-    saveRecords(newRecords);
-
-    const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-    if (targetWebhook) {
-      syncToAppsScriptWebhook('updateRecord', updated);
-      setTimeout(() => {
-        refreshFromGoogleSheet(false, updated.dateStr);
-      }, 2500);
-    }
-
-    showNotification(`อัปเดตข้อมูล ${updated.stationName} สำเร็จ`);
-  };
-
-  // Delete record handler - permanently removes from sheet, Google Drive, and local state
-  const handleDeleteRecord = async (id: string) => {
-    const target = records.find((r) => r.id === id);
-    addDeletedRecordId(id);
-    const newRecords = records.filter((r) => r.id !== id);
-    setRecords(newRecords);
-    saveRecords(newRecords);
-
-    // 1. Sync delete to Google Apps Script Webhook (including Drive URLs so Apps Script trashes Drive files)
-    const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-    if (targetWebhook) {
-      await syncToAppsScriptWebhook('deleteRecord', {
-        id,
-        scaleImageUrl: target?.scaleDriveId || target?.scaleImageUrl,
-        craneImageUrl: target?.craneDriveId || target?.craneImageUrl,
-      });
-    }
-
-    // 2. Direct Google Sheets & Drive API deletion if authenticated
-    const currentToken = accessToken || (await getAccessToken());
-    if (currentToken) {
-      try {
-        await deleteRecordFromGoogleSheetDirect(
-          currentToken,
-          TARGET_SPREADSHEET_ID,
-          id,
-          'ข้อมูลสถานการณ์ขนถ่าย',
-          [target?.scaleDriveId, target?.scaleImageUrl, target?.craneDriveId, target?.craneImageUrl]
-        );
-      } catch (sheetApiErr) {
-        console.warn('Direct Google Sheet API delete record:', sheetApiErr);
-      }
-    }
-
-    showNotification(
-      `ลบข้อมูล ${target ? target.stationName : ''} และรูปภาพใน Google Drive เรียบร้อยแล้ว`,
-      'info'
-    );
-
-    // Delayed refresh to ensure cloud state is aligned without reviving deleted row
-    setTimeout(() => {
-      refreshFromGoogleSheet(false, target?.dateStr || tableDate);
-    }, 2500);
-  };
-
-  // Save Fallen Sugarcane Record handler
-  const handleSaveFallenCaneRecord = async (
-    recordData: Omit<FallenCaneRecord, 'id' | 'createdAt' | 'updatedAt'>
-  ) => {
-    setIsSyncing(true);
-    try {
-      const id = `FALLEN-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-      let fullRecord: FallenCaneRecord = {
-        ...recordData,
-        id,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        syncedToGoogleSheet: false,
-      };
-
-      let uploadedDriveUrl = '';
-
-      // 1. Direct Google Workspace sync (if user is signed in with Google)
-      const currentToken = accessToken || (await getAccessToken());
-      if (currentToken) {
-        try {
-          const sheetParentFolderId = await getSpreadsheetParentFolderId(
-            currentToken,
-            TARGET_SPREADSHEET_ID
-          );
-
-          if (fullRecord.imageUrl && fullRecord.imageUrl.startsWith('data:image')) {
-            const dailyFolderName = `วันที่ ${fullRecord.thaiDateFormatted || fullRecord.dateStr}`;
-            const dailyFolder = await createFallenCaneDailyDriveFolder(
-              currentToken,
-              sheetParentFolderId,
-              dailyFolderName
-            );
-            const fileName =
-              fullRecord.imageName ||
-              `อ้อยตกหล่น_${fullRecord.stationName.replace(/[\s\/]/g, '_')}_${id}.jpg`;
-            const uploadRes = await uploadBase64ImageToDrive(
-              currentToken,
-              dailyFolder.folderId,
-              fileName,
-              fullRecord.imageUrl
-            );
-            uploadedDriveUrl = uploadRes.webViewLink;
-            fullRecord.driveUrl = uploadedDriveUrl;
-          }
-
-          await appendFallenCaneRecordToGoogleSheetDirect(
-            currentToken,
-            TARGET_SPREADSHEET_ID,
-            fullRecord,
-            uploadedDriveUrl
-          );
-          fullRecord.syncedToGoogleSheet = true;
-        } catch (driveErr) {
-          console.warn('Direct Google API save notice:', driveErr);
-        }
-      }
-
-      // 2. Sync to Apps Script webhook only if direct OAuth didn't already write it
-      const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-      if (targetWebhook && !fullRecord.syncedToGoogleSheet) {
-        await syncToAppsScriptWebhook('addFallenCaneRecord', {
-          ...fullRecord,
-          imageUrl: uploadedDriveUrl || fullRecord.imageUrl,
-        });
-      }
-
-      // Pull verified record back in background without stalling the Save button
-      setTimeout(() => {
-        refreshFromGoogleSheet(false);
-      }, 1200);
-      setTimeout(() => {
-        refreshFromGoogleSheet(false);
-      }, 4000);
-
+      showNotification(`บันทึกข้อมูล ${fullRecord.stationName} ลง Firebase เรียบร้อยแล้ว`, 'success');
+    } catch (err) {
       showNotification(
-        `บันทึกรายงานอ้อยตกหล่น (${fullRecord.stationName}) ลง Google Sheet และ Google Drive เรียบร้อยแล้ว`,
-        'success'
+        extractFriendlyError(err, 'ไม่สามารถบันทึกข้อมูลลง Firebase ได้'),
+        'error'
       );
     } finally {
       setIsSyncing(false);
     }
   };
 
-  // Delete Fallen Sugarcane Record handler (removes from Google Sheet AND Google Drive)
-  const handleDeleteFallenCaneRecord = async (id: string) => {
-    const target = fallenCaneRecords.find((r) => r.id === id);
-    addDeletedFallenCaneId(id);
-    const newRecords = fallenCaneRecords.filter((r) => r.id !== id);
-    setFallenCaneRecords(newRecords);
-    saveFallenCaneRecords(newRecords);
+  const handleUpdateRecord = async (updated: StationRecord) => {
+    const activeUser = await ensureAuthenticatedUser();
+    if (!activeUser) return;
 
-    // 1. Sync delete to Google Apps Script Webhook (including Drive URL so Apps Script trashes the Drive file)
-    const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-    if (targetWebhook) {
-      await syncToAppsScriptWebhook('deleteFallenCaneRecord', {
-        id,
-        imageUrl: target?.imageUrl,
-        driveUrl: target?.driveUrl,
-      });
-    }
-
-    // 2. Direct Google Sheets & Drive API deletion if authenticated
-    const currentToken = accessToken || (await getAccessToken());
-    if (currentToken) {
-      try {
-        await deleteRecordFromGoogleSheetDirect(
-          currentToken,
-          TARGET_SPREADSHEET_ID,
-          id,
-          'รายงานอ้อยตกหล่น',
-          [target?.driveUrl, target?.imageUrl]
-        );
-      } catch (sheetApiErr) {
-        console.warn('Direct Google Sheet API delete fallen cane record:', sheetApiErr);
-      }
-    }
-
-    showNotification(
-      `ลบรายงานอ้อยตกหล่น ${target ? target.stationName : ''} และรูปภาพใน Google Drive เรียบร้อยแล้ว`,
-      'info'
-    );
-
-    setTimeout(() => {
-      refreshFromGoogleSheet(false);
-    }, 2500);
-  };
-
-  // Batch sync all unsynced records to Google
-  const handleSyncAllToGoogle = async () => {
     setIsSyncing(true);
     try {
-      const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-      // 1. If Apps Script Webhook is configured, sync directly via webhook
-      if (targetWebhook) {
-        const updatedList = [...records];
-        let syncedCount = 0;
-
-        for (let i = 0; i < updatedList.length; i++) {
-          if (!updatedList[i].syncedToGoogleSheet) {
-            await syncToAppsScriptWebhook('addRecord', updatedList[i]);
-            updatedList[i] = {
-              ...updatedList[i],
-              syncedToGoogleSheet: true,
-            };
-            syncedCount++;
-          }
-        }
-
-        setRecords(updatedList);
-        saveRecords(updatedList);
-        showNotification(
-          syncedCount > 0
-            ? `ซิงค์ข้อมูล ${syncedCount} รายการไปยัง Google Sheets และ Google Drive เรียบร้อยแล้ว`
-            : 'ข้อมูลทั้งหมดซิงค์กับ Google Sheets เรียบร้อยแล้ว'
-        );
-        return;
-      }
-
-      // 2. Direct Google OAuth flow if no webhook configured
-      const token = accessToken || (await getAccessToken());
-      if (!token) {
-        try {
-          const result = await googleSignIn();
-          if (!result?.accessToken) {
-            alert('กรุณาเข้าสู่ระบบ Google หรือตั้งค่า Google Apps Script Webhook');
-            return;
-          }
-        } catch (e: any) {
-          alert('เกิดข้อผิดพลาดในการเข้าสู่ระบบ Google');
-          return;
-        }
-      }
-
-      const activeToken = accessToken || (await getAccessToken())!;
-      const updatedList = [...records];
-
-      for (let i = 0; i < updatedList.length; i++) {
-        if (!updatedList[i].syncedToGoogleSheet) {
-          const syncRes = await syncRecordToGoogleServices(
-            updatedList[i],
-            activeToken,
-            syncConfig
-          );
-          updatedList[i] = { ...updatedList[i], ...syncRes };
-        }
-      }
-
-      setRecords(updatedList);
-      saveRecords(updatedList);
-      showNotification('ซิงค์ข้อมูลทั้งหมดลงใน Google Sheets สำเร็จเรียบร้อย');
-    } catch (err: any) {
-      alert('เกิดข้อผิดพลาดในการซิงค์: ' + (err.message || err));
+      const nextRec: StationRecord = {
+        ...updated,
+        updatedAt: Date.now(),
+        syncedToGoogleSheet: true,
+      };
+      await updateStationRecordInFirestore(nextRec, activeUser, authorizedEmailsRef.current);
+      showNotification(`อัปเดตข้อมูล ${updated.stationName} ใน Firebase เรียบร้อยแล้ว`, 'success');
+    } catch (err) {
+      showNotification(
+        extractFriendlyError(err, 'ไม่สามารถอัปเดตข้อมูลใน Firebase ได้'),
+        'error'
+      );
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  const handleDeleteRecord = async (id: string) => {
+    const activeUser = await ensureAuthenticatedUser();
+    if (!activeUser) return;
+
+    const target = records.find((r) => r.id === id);
+    try {
+      await deleteStationRecordInFirestore(id);
+      showNotification(
+        `ลบข้อมูล ${target ? target.stationName : ''} ออกจาก Firebase เรียบร้อยแล้ว`,
+        'info'
+      );
+    } catch (err) {
+      showNotification(extractFriendlyError(err, 'ไม่สามารถลบข้อมูลใน Firebase ได้'), 'error');
+    }
+  };
+
+  const handleSaveFallenCaneRecord = async (
+    recordData: Omit<FallenCaneRecord, 'id' | 'createdAt' | 'updatedAt'>
+  ) => {
+    const activeUser = await ensureAuthenticatedUser();
+    if (!activeUser) return;
+
+    setIsSyncing(true);
+    try {
+      const id = `FALLEN-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+      const fullRecord: FallenCaneRecord = {
+        ...recordData,
+        id,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        syncedToGoogleSheet: true,
+      };
+      await createFallenCaneRecordInFirestore(fullRecord, activeUser, authorizedEmailsRef.current);
+      showNotification(
+        `บันทึกรายงานอ้อยตกหล่น (${fullRecord.stationName}) ลง Firebase เรียบร้อยแล้ว`,
+        'success'
+      );
+    } catch (err) {
+      showNotification(
+        extractFriendlyError(err, 'ไม่สามารถบันทึกรายงานอ้อยตกหล่นลง Firebase ได้'),
+        'error'
+      );
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleDeleteFallenCaneRecord = async (id: string) => {
+    const activeUser = await ensureAuthenticatedUser();
+    if (!activeUser) return;
+
+    const target = fallenCaneRecords.find((r) => r.id === id);
+    try {
+      await deleteFallenCaneRecordInFirestore(id);
+      showNotification(
+        `ลบรายงานอ้อยตกหล่น ${target ? target.stationName : ''} ออกจาก Firebase เรียบร้อยแล้ว`,
+        'info'
+      );
+    } catch (err) {
+      showNotification(
+        extractFriendlyError(err, 'ไม่สามารถลบรายงานอ้อยตกหล่นใน Firebase ได้'),
+        'error'
+      );
     }
   };
 
   const handleSaveSyncConfig = (cfg: GoogleSyncConfig) => {
     setSyncConfig(cfg);
     saveSyncConfig(cfg);
-    showNotification('บันทึกการตั้งค่าการเชื่อมต่อแล้ว');
+    showNotification('บันทึกการตั้งค่าการเชื่อมโยงฐานข้อมูลเดิมแล้ว', 'info');
   };
 
-  // Update stations & groups configuration and sync across all devices
+  // --- Station & Group Config Handlers (Firebase Realtime) ---
   const handleUpdateStationConfig = async (
     nextStations: StationItem[],
     nextGroups: StationGroup[],
@@ -860,178 +503,144 @@ export default function App() {
       .map((g, idx) => ({ ...g, order: idx }));
     const updatedAt = Date.now();
 
-    localStationWriteUntilRef.current = Date.now() + 8000;
-    hasAutoSeededStationRef.current = true;
-
     setStations(normalizedStations);
     saveStationItems(normalizedStations);
     setStationGroups(normalizedGroups);
     saveStationGroups(normalizedGroups);
     saveStationConfigUpdatedAt(updatedAt);
 
-    const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
+    if (!user) {
+      showNotification('บันทึกไว้ในเครื่องแล้ว กรุณาเข้าสู่ระบบ Google เพื่อซิงก์ขึ้น Firebase', 'info');
+      return;
+    }
 
     if (renameInfo?.updateRecords && renameInfo.oldName !== renameInfo.newName) {
-      const updatedRecordsList: StationRecord[] = [];
-      setRecords((prev) => {
-        const next = prev.map((r) => {
-          if (r.stationName === renameInfo.oldName) {
-            const updatedRec = {
-              ...r,
-              stationName: renameInfo.newName,
-              updatedAt: Date.now(),
-            };
-            updatedRecordsList.push(updatedRec);
-            return updatedRec;
-          }
-          return r;
-        });
-        saveRecords(next);
-        return next;
-      });
-
-      setFallenCaneRecords((prev) => {
-        const next = prev.map((r) =>
-          r.stationName === renameInfo.oldName
-            ? { ...r, stationName: renameInfo.newName, updatedAt: Date.now() }
-            : r
-        );
-        saveFallenCaneRecords(next);
-        return next;
-      });
-
-      if (targetWebhook && updatedRecordsList.length > 0) {
-        for (const rec of updatedRecordsList) {
-          syncToAppsScriptWebhook('updateRecord', rec);
-        }
+      const affected = records.filter((r) => r.stationName === renameInfo.oldName);
+      for (const rec of affected) {
+        await updateStationRecordInFirestore(
+          { ...rec, stationName: renameInfo.newName, updatedAt: Date.now() },
+          user,
+          authorizedEmailsRef.current
+        ).catch(() => {});
       }
     }
 
-    const configPayload = {
-      stations: normalizedStations,
-      groups: normalizedGroups,
-      updatedAt,
-    };
-
     if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
-    if (stationVerifyTimerRef.current) clearTimeout(stationVerifyTimerRef.current);
-
-    // Debounce Cloud writes so rapid reordering/edits coalesce into one authoritative snapshot
     stationSyncTimerRef.current = setTimeout(async () => {
       try {
-        const currentToken = accessToken || (await getAccessToken());
-        if (currentToken) {
-          await saveStationConfigToGoogleSheetDirect(
-            currentToken,
-            TARGET_SPREADSHEET_ID,
-            configPayload
-          );
-        }
-        if (targetWebhook) {
-          await syncToAppsScriptWebhook('saveStationConfig', configPayload);
-        }
-      } finally {
-        localStationWriteUntilRef.current = Date.now() + 1800;
-        stationVerifyTimerRef.current = setTimeout(() => {
-          refreshFromGoogleSheet(false);
-        }, 2200);
+        await saveStationConfigInFirestore(
+          {
+            stations: normalizedStations,
+            groups: normalizedGroups,
+            updatedAt,
+            authorizedEmails: authorizedEmailsRef.current,
+          },
+          user
+        );
+      } catch (err) {
+        showNotification(
+          extractFriendlyError(err, 'ไม่สามารถซิงก์การตั้งค่าสถานีขึ้น Firebase ได้'),
+          'error'
+        );
       }
-    }, 350);
+    }, 250);
 
     if (renameInfo) {
       showNotification(
-        `เปลี่ยนชื่อสถานีเป็น "${renameInfo.newName}" และซิงก์ข้อมูลเรียบร้อยแล้ว`,
+        `เปลี่ยนชื่อสถานีเป็น "${renameInfo.newName}" และซิงก์ผ่าน Firebase เรียบร้อยแล้ว`,
         'success'
       );
     } else {
-      showNotification('บันทึกและซิงก์การตั้งค่าสถานีขนถ่ายไปยังทุกอุปกรณ์แล้ว', 'success');
+      showNotification('บันทึกและซิงก์การตั้งค่าสถานีผ่าน Firebase แล้ว', 'success');
     }
   };
 
-  // Explicit push current station settings to Cloud
   const handlePushStationConfigToCloud = async () => {
+    const activeUser = await ensureAuthenticatedUser();
+    if (!activeUser) return;
+
     setIsSyncing(true);
     try {
       if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
-      if (stationVerifyTimerRef.current) clearTimeout(stationVerifyTimerRef.current);
-
       const normalizedStations = [...stations]
         .sort((a, b) => a.order - b.order)
         .map((s, idx) => ({ ...s, order: idx }));
       const normalizedGroups = [...stationGroups]
         .sort((a, b) => a.order - b.order)
         .map((g, idx) => ({ ...g, order: idx }));
-      const updatedAt = Date.now();
 
-      localStationWriteUntilRef.current = Date.now() + 8000;
-      hasAutoSeededStationRef.current = true;
-      saveStationItems(normalizedStations);
-      saveStationGroups(normalizedGroups);
-      saveStationConfigUpdatedAt(updatedAt);
-
-      const configPayload = {
-        stations: normalizedStations,
-        groups: normalizedGroups,
-        updatedAt,
-      };
-      const currentToken = accessToken || (await getAccessToken());
-      if (currentToken) {
-        await saveStationConfigToGoogleSheetDirect(
-          currentToken,
-          TARGET_SPREADSHEET_ID,
-          configPayload
-        );
-      }
-      const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-      if (targetWebhook) {
-        await syncToAppsScriptWebhook('saveStationConfig', configPayload);
-      }
-
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      localStationWriteUntilRef.current = 0;
-      await refreshFromGoogleSheet(false);
-      showNotification('ซิงค์รายการสถานีและกลุ่มขึ้น Google Sheet สำหรับทุกอุปกรณ์เรียบร้อยแล้ว', 'success');
+      await saveStationConfigInFirestore(
+        {
+          stations: normalizedStations,
+          groups: normalizedGroups,
+          updatedAt: Date.now(),
+          authorizedEmails: authorizedEmailsRef.current,
+        },
+        activeUser
+      );
+      showNotification('ซิงก์รายการสถานีและกลุ่มขึ้น Firebase เรียบร้อยแล้ว', 'success');
+    } catch (err) {
+      showNotification(extractFriendlyError(err, 'ซิงก์การตั้งค่าขึ้น Firebase ไม่สำเร็จ'), 'error');
     } finally {
       setIsSyncing(false);
     }
   };
 
-  // Reset stations back to default 43 stations
   const handleResetStationsDefault = async () => {
     if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
-    if (stationVerifyTimerRef.current) clearTimeout(stationVerifyTimerRef.current);
-
-    localStationWriteUntilRef.current = Date.now() + 8000;
-    hasAutoSeededStationRef.current = true;
-
     const defaults = resetStationsToDefault();
     const updatedAt = Date.now();
     saveStationConfigUpdatedAt(updatedAt);
     setStations(defaults.stations);
     setStationGroups(defaults.groups);
 
-    const configPayload = {
-      stations: defaults.stations,
-      groups: defaults.groups,
-      updatedAt,
-    };
-
-    const currentToken = accessToken || (await getAccessToken());
-    if (currentToken) {
-      await saveStationConfigToGoogleSheetDirect(currentToken, TARGET_SPREADSHEET_ID, configPayload);
+    if (user) {
+      try {
+        await saveStationConfigInFirestore(
+          {
+            stations: defaults.stations,
+            groups: defaults.groups,
+            updatedAt,
+            authorizedEmails: authorizedEmailsRef.current,
+          },
+          user
+        );
+      } catch (err) {
+        showNotification(extractFriendlyError(err, 'รีเซ็ตข้อมูลใน Firebase ไม่สำเร็จ'), 'error');
+        return;
+      }
     }
-
-    const targetWebhook = syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL;
-    if (targetWebhook) {
-      await syncToAppsScriptWebhook('saveStationConfig', configPayload);
-    }
-
-    stationVerifyTimerRef.current = setTimeout(() => {
-      localStationWriteUntilRef.current = 0;
-      refreshFromGoogleSheet(false);
-    }, 2200);
 
     showNotification(`รีเซ็ตรายชื่อสถานีกลับเป็นค่าเริ่มต้น (${defaults.stations.length} สถานี) แล้ว`, 'info');
+  };
+
+  const handleUpdateAuthorizedEmails = async (nextEmails: string[]) => {
+    const activeUser = await ensureAuthenticatedUser();
+    if (!activeUser) return;
+
+    authorizedEmailsRef.current = nextEmails;
+    setAuthorizedEmails(nextEmails);
+
+    try {
+      await saveStationConfigInFirestore(
+        {
+          stations,
+          groups: stationGroups,
+          updatedAt: Date.now(),
+          authorizedEmails: nextEmails,
+        },
+        activeUser
+      );
+      showNotification('อัปเดตรายชื่ออีเมลทีมงานที่มีสิทธิ์เข้าถึง Firebase แล้ว', 'success');
+    } catch (err) {
+      showNotification(extractFriendlyError(err, 'ไม่สามารถอัปเดตสิทธิ์ทีมงานได้'), 'error');
+    }
+  };
+
+  const handleManualMigration = async () => {
+    const activeUser = await ensureAuthenticatedUser();
+    if (!activeUser) return;
+    await runMigrationFromSheet(activeUser, true);
   };
 
   return (
@@ -1045,15 +654,10 @@ export default function App() {
         fallenCaneCount={fallenCaneRecords.length}
         stationCount={stations.length}
         syncStatus={{
-          sheetConnected: !!syncConfig.spreadsheetId || !!syncConfig.scriptWebhookUrl,
-          driveConnected: !!syncConfig.driveFolderId || !!syncConfig.scriptWebhookUrl,
+          sheetConnected: !!user,
+          driveConnected: !!user,
         }}
-        onRefreshFromGoogle={() =>
-          refreshFromGoogleSheet(
-            true,
-            currentTab === 'table' ? tableDate : activeFetchDateRef.current
-          )
-        }
+        onRefreshFromGoogle={() => handleManualRefresh(true)}
         isRefreshing={isRefreshing}
         lastRefreshed={lastRefreshed}
       />
@@ -1082,7 +686,45 @@ export default function App() {
       )}
 
       {/* Main Tab Views */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-5">
+        {/* Firebase Google Sign-in Prompt when logged out */}
+        {authReady && !user && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                <Flame className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-amber-950">
+                  เข้าสู่ระบบ Google เพื่อเชื่อมต่อฐานข้อมูล Firebase Firestore
+                </h2>
+                <p className="text-xs text-amber-800 mt-0.5 leading-relaxed">
+                  ระบบได้ย้ายฐานข้อมูลหลักไปยัง Google Firebase เพื่อการบันทึกและเปิดดูรูปภาพที่รวดเร็วแบบเรียลไทม์ กรุณาเข้าสู่ระบบก่อนบันทึกหรือดึงข้อมูล
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleSignInPrompt}
+              disabled={isLoggingIn}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{isLoggingIn ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ Google'}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Active Sheet -> Firebase Migration Progress Banner */}
+        {isMigrating && (
+          <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex items-center gap-3 text-xs text-emerald-900 font-medium">
+            <RefreshCw className="w-4 h-4 text-emerald-600 animate-spin shrink-0" />
+            <span>
+              กำลังย้ายข้อมูลประวัติทั้งหมด (รายงานสถานการณ์, อ้อยตกหล่น และรายการสถานี) จาก Google Sheet เข้าสู่ Firebase Firestore...
+            </span>
+          </div>
+        )}
+
         {currentTab === 'record' && (
           <RecordForm
             stations={stations}
@@ -1115,12 +757,12 @@ export default function App() {
             isLoadingDate={isLoadingTableDate}
             onDeleteRecord={handleDeleteRecord}
             onUpdateRecord={handleUpdateRecord}
-            onSyncAllToGoogle={handleSyncAllToGoogle}
-            onRefreshFromGoogle={() => refreshFromGoogleSheet(true, tableDate)}
+            onSyncAllToGoogle={() => handleManualRefresh(true)}
+            onRefreshFromGoogle={() => handleManualRefresh(true)}
             isSyncing={isSyncing}
             isRefreshing={isRefreshing}
             lastRefreshed={lastRefreshed}
-            googleConnected={!!user || !!syncConfig.scriptWebhookUrl}
+            googleConnected={!!user}
           />
         )}
 
@@ -1144,7 +786,13 @@ export default function App() {
             syncConfig={syncConfig}
             onSaveSyncConfig={handleSaveSyncConfig}
             onPushToCloud={handlePushStationConfigToCloud}
-            onPullFromCloud={() => refreshFromGoogleSheet(true)}
+            onPullFromCloud={() => handleManualRefresh(true)}
+            onMigrateFromSheet={handleManualMigration}
+            isMigrating={isMigrating}
+            migrationStatus={migrationStatus}
+            authorizedEmails={authorizedEmails}
+            onUpdateAuthorizedEmails={handleUpdateAuthorizedEmails}
+            isAdmin={isAdminUser(user)}
             isSyncing={isSyncing}
             isRefreshing={isRefreshing}
             lastRefreshed={lastRefreshed}
@@ -1168,7 +816,7 @@ export default function App() {
             ระบบรายงานสถานการณ์สถานีขนถ่ายอ้อย • โรงงานน้ำตาลราชสีมา ปีการผลิต 2569/70 ({stations.length} สถานี)
           </span>
           <span className="text-emerald-700 font-medium">
-            เชื่อมต่อ Google Sheets & Google Drive อัตโนมัติ
+            ฐานข้อมูล Google Firebase Firestore แบบเรียลไทม์
           </span>
         </div>
       </footer>

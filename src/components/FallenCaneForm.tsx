@@ -75,6 +75,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
   const [fallenNote, setFallenNote] = useState<string>('');
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Photo Modal state
   const [activePhotoModal, setActivePhotoModal] = useState<{
@@ -83,7 +84,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
     url: string;
   } | null>(null);
 
-  // Track Drive images that return error on both primary & fallback (deleted directly in Google Drive)
+  // Track Drive images that return error on both primary & fallback
   const [brokenDriveIds, setBrokenDriveIds] = useState<Set<string>>(new Set());
 
   const fallenInputRef = useRef<HTMLInputElement>(null);
@@ -93,13 +94,14 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
   const fallenThaiYear = parseInt(fallenYearStr, 10) + 543;
   const formattedFallenThaiDate = toThaiDateFormatted(fallenDate);
 
-  // Only show records actually persisted in Google Sheet & Google Drive
+  // Show records stored in Firebase (either fast compressed data URL or migrated Drive link)
   const verifiedFallenRecords = useMemo(() => {
     return fallenCaneRecords.filter(
       (r) =>
-        r.syncedToGoogleSheet === true &&
-        Boolean(extractGoogleDriveFileId(r.driveUrl || r.imageUrl)) &&
-        !brokenDriveIds.has(r.id)
+        Boolean(
+          r.imageUrl &&
+            (r.imageUrl.startsWith('data:image') || extractGoogleDriveFileId(r.driveUrl || r.imageUrl))
+        ) && !brokenDriveIds.has(r.id)
     );
   }, [fallenCaneRecords, brokenDriveIds]);
 
@@ -112,6 +114,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
   // Handle image upload & compression
   const handleImageUpload = async (file: File) => {
     if (!file) return;
+    setErrorMsg(null);
     try {
       const { url, name } = await compressImageFile(file);
       if (url) {
@@ -125,8 +128,9 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
   // Submit Fallen Cane Record
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
     if (!fallenImage?.url) {
-      alert('กรุณาแนบรูปถ่ายอ้อยตกหล่นก่อนทำการบันทึก');
+      setErrorMsg('กรุณาแนบรูปถ่ายอ้อยตกหล่นก่อนทำการบันทึก');
       return;
     }
 
@@ -152,7 +156,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
       setFallenImage(null);
       setFallenNote('');
     } catch (err: any) {
-      alert('เกิดข้อผิดพลาดในการบันทึกอ้อยตกหล่น: ' + (err.message || err));
+      setErrorMsg('เกิดข้อผิดพลาดในการบันทึกอ้อยตกหล่น: ' + (err.message || err));
     } finally {
       setIsSaving(false);
     }
@@ -180,7 +184,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
               รายงานอ้อยตกหล่น
             </h2>
             <p className="text-amber-100 text-xs sm:text-sm mt-1 max-w-2xl">
-              บันทึกข้อมูลรายวัน วันละ 1 ช่วงเวลา พร้อมแนบรูปถ่ายอ้อยตกหล่นเพื่อจัดเก็บลง Google Drive
+              บันทึกข้อมูลรายวัน พร้อมแนบรูปถ่ายอ้อยตกหล่นลงฐานข้อมูล Firebase
             </p>
           </div>
           <div className="bg-white/10 border border-white/20 rounded-xl p-3 text-right backdrop-blur-xs shrink-0">
@@ -190,6 +194,19 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
           </div>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="p-4 bg-rose-50 border border-rose-300 text-rose-900 rounded-xl flex items-center justify-between shadow-xs">
+          <span className="font-semibold text-sm">{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="text-rose-700 hover:text-rose-900 text-xs font-bold px-2 py-1"
+          >
+            ปิด
+          </button>
+        </div>
+      )}
 
       {successMsg && (
         <div className="p-4 bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-xl flex items-center justify-between shadow-xs animate-in fade-in">
@@ -216,7 +233,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
           </h3>
           <div className="inline-flex items-center gap-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-300 px-3 py-1 rounded-xl font-medium">
             <FolderTree className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>Google Drive: อ้อยตกหล่น2569/70 (แยกรายวัน)</span>
+            <span>ฐานข้อมูลความเร็วสูง: Firebase Firestore</span>
           </div>
         </div>
 
@@ -337,7 +354,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
                     สถานี: <strong>{fallenStation}</strong> • วันที่: {formattedFallenThaiDate}
                   </p>
                   <p className="text-[11px] text-amber-700 mt-0.5">
-                    บันทึกลง Google Sheet (1sWtO4fwScHbvDmu0PrGhFn3__k4QIBjlvDe70Rdokjw) และ Google Drive โฟลเดอร์ "อ้อยตกหล่น2569/70"
+                    จัดเก็บลงฐานข้อมูล Firebase Firestore ทันที
                   </p>
                 </div>
               </div>
@@ -442,7 +459,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
             <FileCheck className="w-4 h-4" />
             <span>
               {isSaving
-                ? 'กำลังบันทึกลง Google Sheet & Drive...'
+                ? 'กำลังบันทึกลง Firebase...'
                 : 'บันทึกรายงานอ้อยตกหล่น'}
             </span>
           </button>

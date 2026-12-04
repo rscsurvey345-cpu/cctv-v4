@@ -279,31 +279,20 @@ export const RecordTable: React.FC<RecordTableProps> = ({
                 onClick={onRefreshFromGoogle}
                 disabled={isRefreshing}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold shadow-xs disabled:opacity-50 transition-all cursor-pointer"
-                title="ดึงข้อมูลล่าสุดจาก Google Sheets เพื่อให้อุปกรณ์ทุกเครื่อง (มือถือ/คอม) แสดงข้อมูลตรงกัน"
+                title="ซิงค์ข้อมูลล่าสุดจาก Firebase Firestore"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-                <span>{isRefreshing ? 'กำลังดึงข้อมูล...' : 'ดึงข้อมูลล่าสุด (Sync)'}</span>
+                <span>{isRefreshing ? 'กำลังซิงค์...' : 'รีเฟรชข้อมูล (Firebase)'}</span>
               </button>
             )}
 
             <button
               onClick={handleExportCSV}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-emerald-600" />
               <span>ส่งออก CSV (Excel)</span>
             </button>
-
-            {googleConnected && (
-              <button
-                onClick={onSyncAllToGoogle}
-                disabled={isSyncing}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs disabled:opacity-50 transition-all"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>{isSyncing ? 'กำลังซิงค์...' : 'ซิงค์เข้า Google Sheet'}</span>
-              </button>
-            )}
           </div>
         </div>
 

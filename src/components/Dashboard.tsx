@@ -128,9 +128,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const verifiedFallenCaneRecords = useMemo(() => {
     return fallenCaneRecords.filter(
       (r) =>
-        r.syncedToGoogleSheet === true &&
-        Boolean(extractGoogleDriveFileId(r.driveUrl || r.imageUrl)) &&
-        !brokenFallenDriveIds.has(r.id)
+        Boolean(
+          r.imageUrl &&
+            (r.imageUrl.startsWith('data:image') || extractGoogleDriveFileId(r.driveUrl || r.imageUrl))
+        ) && !brokenFallenDriveIds.has(r.id)
     );
   }, [fallenCaneRecords, brokenFallenDriveIds]);
 
