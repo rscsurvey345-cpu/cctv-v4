@@ -21,7 +21,7 @@ export class ErrorBoundary extends React.Component<
       const parsed = JSON.parse(error.message);
       if (parsed && parsed.error) {
         if (String(parsed.error).includes('Missing or insufficient permissions')) {
-          friendly = `บัญชี ${parsed.authInfo?.email || 'ปัจจุบัน'} ยังไม่มีสิทธิ์เข้าถึงข้อมูล (${parsed.path || 'Firestore'}) กรุณาเข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบหรือเพิ่มสิทธิ์ในตั้งค่า`;
+          friendly = `ไม่สามารถเข้าถึงข้อมูล (${parsed.operationType || 'read'}: ${parsed.path || 'Firestore'}) ได้ กรุณาตรวจสอบกฎความปลอดภัย (Firestore Rules) ของโปรเจกต์ Firebase`;
         } else {
           friendly = parsed.error;
         }

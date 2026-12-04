@@ -92,21 +92,6 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp updated on every write"
-        },
-        "ownerUid": {
-          "type": "string",
-          "description": "Firebase Auth UID of creator",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "ownerEmail": {
-          "type": "string",
-          "description": "Verified email of creator",
-          "maxLength": 160
-        },
-        "authorizedEmails": {
-          "type": "array",
-          "description": "Authorized team operator emails allowed to read this record"
         }
       },
       "required": [
@@ -120,8 +105,7 @@
         "createdAt",
         "updatedAt",
         "serverCreatedAt",
-        "serverUpdatedAt",
-        "ownerUid"
+        "serverUpdatedAt"
       ]
     },
     "FallenCaneRecord": {
@@ -202,21 +186,6 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp updated on every write"
-        },
-        "ownerUid": {
-          "type": "string",
-          "description": "Firebase Auth UID of creator",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "ownerEmail": {
-          "type": "string",
-          "description": "Verified email of creator",
-          "maxLength": 160
-        },
-        "authorizedEmails": {
-          "type": "array",
-          "description": "Authorized team operator emails"
         }
       },
       "required": [
@@ -229,13 +198,12 @@
         "createdAt",
         "updatedAt",
         "serverCreatedAt",
-        "serverUpdatedAt",
-        "ownerUid"
+        "serverUpdatedAt"
       ]
     },
     "StationConfig": {
       "title": "StationConfig",
-      "description": "Shared station list, groups, ordering, and authorized operator emails synchronized across devices.",
+      "description": "Shared station list, groups, and ordering synchronized across devices.",
       "type": "object",
       "properties": {
         "stations": {
@@ -254,29 +222,13 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp set on write"
-        },
-        "ownerUid": {
-          "type": "string",
-          "description": "Firebase Auth UID of config owner",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "updatedByEmail": {
-          "type": "string",
-          "description": "Email of last editor",
-          "maxLength": 160
-        },
-        "authorizedEmails": {
-          "type": "array",
-          "description": "Team emails permitted to read and collaborate (0 to 20)"
         }
       },
       "required": [
         "stations",
         "groups",
         "updatedAt",
-        "serverUpdatedAt",
-        "ownerUid"
+        "serverUpdatedAt"
       ]
     },
     "MigrationMeta": {
@@ -305,17 +257,6 @@
           "format": "date-time",
           "description": "Server timestamp of migration"
         },
-        "ownerUid": {
-          "type": "string",
-          "description": "UID of admin who ran migration",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "migratedByEmail": {
-          "type": "string",
-          "description": "Verified email of user who ran migration",
-          "maxLength": 160
-        },
         "sourceSpreadsheetId": {
           "type": "string",
           "description": "Legacy Google Sheet ID",
@@ -327,8 +268,7 @@
         "recordsMigrated",
         "fallenCaneMigrated",
         "stationConfigMigrated",
-        "serverUpdatedAt",
-        "ownerUid"
+        "serverUpdatedAt"
       ]
     }
   },
@@ -349,7 +289,7 @@
       "schema": {
         "$ref": "#/entities/StationConfig"
       },
-      "description": "Central station list, groups, ordering, and team email access configuration (doc 'default')."
+      "description": "Central station list, groups, and ordering configuration (doc 'default')."
     },
     "/app_meta/{metaId}": {
       "schema": {

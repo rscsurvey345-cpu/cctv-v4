@@ -19,37 +19,8 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
-    }
-
-    function isAdminEmail() {
-      return isSignedIn() && request.auth.token.email == 'rscsurvey345@gmail.com';
-    }
-
-    function isAuthorizedInResource(data) {
-      return isAdminEmail()
-        || data.ownerUid == request.auth.uid
-        || (
-          'authorizedEmails' in data
-          && data.authorizedEmails is list
-          && data.authorizedEmails.size() > 0
-          && data.authorizedEmails.size() <= 20
-          && request.auth.token.email in data.authorizedEmails
-        );
-    }
-
     function isValidOptionalString(data, key, maxLen) {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
-    }
-
-    function isValidAuthorizedEmails(data) {
-      return !('authorizedEmails' in data)
-        || (
-          data.authorizedEmails is list
-          && data.authorizedEmails.size() <= 20
-          && (data.authorizedEmails.size() == 0 || (data.authorizedEmails[0] is string && data.authorizedEmails[0].size() <= 160))
-        );
     }
 
     // --- Entity Validation Blueprints (Anti-Update-Gap) ---
@@ -57,14 +28,13 @@ service cloud.firestore {
       return data.keys().hasAll([
           'id', 'stationName', 'dateStr', 'thaiDateFormatted', 'buddhistYear',
           'timeSlot', 'statuses', 'createdAt', 'updatedAt',
-          'serverCreatedAt', 'serverUpdatedAt', 'ownerUid'
+          'serverCreatedAt', 'serverUpdatedAt'
         ])
         && data.keys().hasOnly([
           'id', 'stationName', 'dateStr', 'thaiDateFormatted', 'buddhistYear',
           'timeSlot', 'statuses', 'scaleImageUrl', 'scaleImageName',
           'craneImageUrl', 'craneImageName', 'note', 'recordedBy',
-          'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt',
-          'ownerUid', 'ownerEmail', 'authorizedEmails'
+          'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
         ])
         && isValidId(data.id)
         && data.stationName is string && data.stationName.size() >= 1 && data.stationName.size() <= 160
@@ -80,26 +50,22 @@ service cloud.firestore {
         && isValidOptionalString(data, 'craneImageName', 200)
         && isValidOptionalString(data, 'note', 1000)
         && isValidOptionalString(data, 'recordedBy', 120)
-        && isValidOptionalString(data, 'ownerEmail', 160)
         && data.createdAt is int && data.createdAt > 0
         && data.updatedAt is int && data.updatedAt > 0
         && data.serverCreatedAt is timestamp
-        && data.serverUpdatedAt is timestamp
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
-        && isValidAuthorizedEmails(data);
+        && data.serverUpdatedAt is timestamp;
     }
 
     function isValidFallenCaneRecord(data) {
       return data.keys().hasAll([
           'id', 'stationName', 'dateStr', 'thaiDateFormatted', 'buddhistYear',
           'imageUrl', 'createdAt', 'updatedAt',
-          'serverCreatedAt', 'serverUpdatedAt', 'ownerUid'
+          'serverCreatedAt', 'serverUpdatedAt'
         ])
         && data.keys().hasOnly([
           'id', 'stationName', 'dateStr', 'thaiDateFormatted', 'buddhistYear',
           'imageUrl', 'imageName', 'driveUrl', 'note', 'recordedBy',
-          'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt',
-          'ownerUid', 'ownerEmail', 'authorizedEmails'
+          'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
         ])
         && isValidId(data.id)
         && data.stationName is string && data.stationName.size() >= 1 && data.stationName.size() <= 160
@@ -111,152 +77,112 @@ service cloud.firestore {
         && isValidOptionalString(data, 'driveUrl', 500)
         && isValidOptionalString(data, 'note', 1000)
         && isValidOptionalString(data, 'recordedBy', 120)
-        && isValidOptionalString(data, 'ownerEmail', 160)
         && data.createdAt is int && data.createdAt > 0
         && data.updatedAt is int && data.updatedAt > 0
         && data.serverCreatedAt is timestamp
-        && data.serverUpdatedAt is timestamp
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
-        && isValidAuthorizedEmails(data);
+        && data.serverUpdatedAt is timestamp;
     }
 
     function isValidStationConfig(data) {
-      return data.keys().hasAll(['stations', 'groups', 'updatedAt', 'serverUpdatedAt', 'ownerUid'])
-        && data.keys().hasOnly([
-          'stations', 'groups', 'updatedAt', 'serverUpdatedAt',
-          'ownerUid', 'updatedByEmail', 'authorizedEmails'
-        ])
+      return data.keys().hasAll(['stations', 'groups', 'updatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['stations', 'groups', 'updatedAt', 'serverUpdatedAt'])
         && data.stations is list && data.stations.size() >= 1 && data.stations.size() <= 200
         && data.stations[0] is map
         && data.groups is list && data.groups.size() <= 50
         && (data.groups.size() == 0 || data.groups[0] is map)
         && data.updatedAt is int && data.updatedAt > 0
-        && data.serverUpdatedAt is timestamp
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
-        && isValidOptionalString(data, 'updatedByEmail', 160)
-        && isValidAuthorizedEmails(data);
+        && data.serverUpdatedAt is timestamp;
     }
 
     function isValidMigrationMeta(data) {
       return data.keys().hasAll([
           'migratedAt', 'recordsMigrated', 'fallenCaneMigrated',
-          'stationConfigMigrated', 'serverUpdatedAt', 'ownerUid'
+          'stationConfigMigrated', 'serverUpdatedAt'
         ])
         && data.keys().hasOnly([
           'migratedAt', 'recordsMigrated', 'fallenCaneMigrated',
-          'stationConfigMigrated', 'serverUpdatedAt', 'ownerUid',
-          'migratedByEmail', 'sourceSpreadsheetId'
+          'stationConfigMigrated', 'serverUpdatedAt', 'sourceSpreadsheetId'
         ])
         && data.migratedAt is int && data.migratedAt > 0
         && data.recordsMigrated is int && data.recordsMigrated >= 0
         && data.fallenCaneMigrated is int && data.fallenCaneMigrated >= 0
         && data.stationConfigMigrated is bool
         && data.serverUpdatedAt is timestamp
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
-        && isValidOptionalString(data, 'migratedByEmail', 160)
         && isValidOptionalString(data, 'sourceSpreadsheetId', 128);
     }
 
-    // --- Collection Match Blocks ---
+    // --- Collection Match Blocks (Direct Operational Access without Google Login) ---
 
     // 1. Station Operational Records
     match /station_records/{recordId} {
-      allow list: if isSignedIn() && isAuthorizedInResource(existing());
-      allow get: if isSignedIn() && isValidId(recordId) && isAuthorizedInResource(existing());
+      allow list: if request.time != null;
+      allow get: if isValidId(recordId);
 
-      allow create: if isSignedIn()
-        && isValidId(recordId)
+      allow create: if isValidId(recordId)
         && isValidStationRecord(incoming())
         && incoming().id == recordId
-        && incoming().ownerUid == request.auth.uid
         && incoming().serverCreatedAt == request.time
         && incoming().serverUpdatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isValidId(recordId)
+      allow update: if isValidId(recordId)
         && isValidStationRecord(incoming())
         && incoming().id == existing().id
-        && incoming().ownerUid == existing().ownerUid
         && incoming().serverCreatedAt == existing().serverCreatedAt
         && incoming().serverUpdatedAt == request.time
-        && (
-          // Action 1: Admin or original creator edits record details/photos
-          ((isAdminEmail() || existing().ownerUid == request.auth.uid)
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'stationName', 'dateStr', 'thaiDateFormatted', 'buddhistYear',
-              'timeSlot', 'statuses', 'scaleImageUrl', 'scaleImageName',
-              'craneImageUrl', 'craneImageName', 'note', 'recordedBy',
-              'updatedAt', 'serverUpdatedAt', 'authorizedEmails'
-            ]))
-          ||
-          // Action 2: Authorized team member updates photo or status
-          (isAuthorizedInResource(existing())
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'statuses', 'scaleImageUrl', 'scaleImageName',
-              'craneImageUrl', 'craneImageName', 'note',
-              'updatedAt', 'serverUpdatedAt'
-            ]))
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'stationName', 'dateStr', 'thaiDateFormatted', 'buddhistYear',
+          'timeSlot', 'statuses', 'scaleImageUrl', 'scaleImageName',
+          'craneImageUrl', 'craneImageName', 'note', 'recordedBy',
+          'updatedAt', 'serverUpdatedAt',
+          'ownerUid', 'ownerEmail', 'authorizedEmails'
+        ]);
 
-      allow delete: if isSignedIn()
-        && isValidId(recordId)
-        && (isAdminEmail() || existing().ownerUid == request.auth.uid);
+      allow delete: if isValidId(recordId);
     }
 
     // 2. Fallen Sugarcane Reports
     match /fallen_cane_records/{recordId} {
-      allow list: if isSignedIn() && isAuthorizedInResource(existing());
-      allow get: if isSignedIn() && isValidId(recordId) && isAuthorizedInResource(existing());
+      allow list: if request.time != null;
+      allow get: if isValidId(recordId);
 
-      allow create: if isSignedIn()
-        && isValidId(recordId)
+      allow create: if isValidId(recordId)
         && isValidFallenCaneRecord(incoming())
         && incoming().id == recordId
-        && incoming().ownerUid == request.auth.uid
         && incoming().serverCreatedAt == request.time
         && incoming().serverUpdatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isValidId(recordId)
+      allow update: if isValidId(recordId)
         && isValidFallenCaneRecord(incoming())
         && incoming().id == existing().id
-        && incoming().ownerUid == existing().ownerUid
         && incoming().serverCreatedAt == existing().serverCreatedAt
         && incoming().serverUpdatedAt == request.time
-        && (isAdminEmail() || existing().ownerUid == request.auth.uid)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'stationName', 'dateStr', 'thaiDateFormatted', 'buddhistYear',
           'imageUrl', 'imageName', 'driveUrl', 'note', 'recordedBy',
-          'updatedAt', 'serverUpdatedAt', 'authorizedEmails'
+          'updatedAt', 'serverUpdatedAt',
+          'ownerUid', 'ownerEmail', 'authorizedEmails'
         ]);
 
-      allow delete: if isSignedIn()
-        && isValidId(recordId)
-        && (isAdminEmail() || existing().ownerUid == request.auth.uid);
+      allow delete: if isValidId(recordId);
     }
 
-    // 3. Shared Station & Group Configuration (Single doc 'default' read via get)
+    // 3. Shared Station & Group Configuration (Single doc 'default')
     match /station_config/{configId} {
       allow list: if false;
-      allow get: if isSignedIn() && isValidId(configId) && isAuthorizedInResource(existing());
+      allow get: if isValidId(configId) && configId == 'default';
 
-      allow create: if isSignedIn()
-        && isValidId(configId)
+      allow create: if isValidId(configId)
         && configId == 'default'
         && isValidStationConfig(incoming())
-        && incoming().ownerUid == request.auth.uid
         && incoming().serverUpdatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isValidId(configId)
+      allow update: if isValidId(configId)
         && configId == 'default'
         && isValidStationConfig(incoming())
-        && incoming().ownerUid == existing().ownerUid
         && incoming().serverUpdatedAt == request.time
-        && (isAdminEmail() || existing().ownerUid == request.auth.uid)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'stations', 'groups', 'updatedAt', 'serverUpdatedAt',
-          'updatedByEmail', 'authorizedEmails'
+          'ownerUid', 'updatedByEmail', 'authorizedEmails'
         ]);
 
       allow delete: if false;
@@ -265,28 +191,21 @@ service cloud.firestore {
     // 4. Google Sheet -> Firebase Migration Metadata
     match /app_meta/{metaId} {
       allow list: if false;
-      allow get: if isSignedIn()
-        && isValidId(metaId)
-        && (isAdminEmail() || existing().ownerUid == request.auth.uid);
+      allow get: if isValidId(metaId) && metaId == 'migration_v1';
 
-      allow create: if isSignedIn()
-        && isValidId(metaId)
+      allow create: if isValidId(metaId)
         && metaId == 'migration_v1'
         && isValidMigrationMeta(incoming())
-        && incoming().ownerUid == request.auth.uid
         && incoming().serverUpdatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isValidId(metaId)
+      allow update: if isValidId(metaId)
         && metaId == 'migration_v1'
         && isValidMigrationMeta(incoming())
-        && incoming().ownerUid == existing().ownerUid
         && incoming().serverUpdatedAt == request.time
-        && (isAdminEmail() || existing().ownerUid == request.auth.uid)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'migratedAt', 'recordsMigrated', 'fallenCaneMigrated',
-          'stationConfigMigrated', 'serverUpdatedAt', 'migratedByEmail',
-          'sourceSpreadsheetId'
+          'stationConfigMigrated', 'serverUpdatedAt', 'sourceSpreadsheetId',
+          'ownerUid', 'migratedByEmail'
         ]);
 
       allow delete: if false;

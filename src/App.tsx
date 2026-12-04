@@ -27,9 +27,7 @@ import { RecordTable } from './components/RecordTable';
 import { Dashboard } from './components/Dashboard';
 import { StationSettings } from './components/StationSettings';
 import { AppsScriptView } from './components/AppsScriptView';
-import { initAuth, googleSignIn } from './lib/firebase';
 import {
-  isAdminUser,
   createStationRecordInFirestore,
   updateStationRecordInFirestore,
   deleteStationRecordInFirestore,
@@ -42,14 +40,7 @@ import {
   getMigrationMeta,
 } from './lib/firestoreDb';
 import { migrateAllFromGoogleSheetToFirebase } from './lib/migration';
-import { User } from 'firebase/auth';
-import {
-  CheckCircle2,
-  AlertCircle,
-  LogIn,
-  Flame,
-  RefreshCw,
-} from 'lucide-react';
+import { CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 
 function extractFriendlyError(err: unknown, fallback: string): string {
   if (!err) return fallback;
@@ -58,7 +49,7 @@ function extractFriendlyError(err: unknown, fallback: string): string {
     const parsed = JSON.parse(raw);
     if (parsed && parsed.error) {
       if (String(parsed.error).includes('Missing or insufficient permissions')) {
-        return `บัญชี ${parsed.authInfo?.email || 'ปัจจุบัน'} ยังไม่มีสิทธิ์เข้าถึงหรือแก้ไขข้อมูลส่วนนี้ กรุณาติดต่อผู้ดูแลระบบ`;
+        return `ไม่สามารถเข้าถึงข้อมูลฐานข้อมูล (${parsed.path || 'Firestore'}) กรุณาตรวจสอบกฎความปลอดภัยของ Firebase`;
       }
       return String(parsed.error);
     }
@@ -79,12 +70,8 @@ export default function App() {
   const [fallenCaneRecords, setFallenCaneRecords] = useState<FallenCaneRecord[]>([]);
   const [stations, setStations] = useState<StationItem[]>(() => loadStationItems());
   const [stationGroups, setStationGroups] = useState<StationGroup[]>(() => loadStationGroups());
-  const [authorizedEmails, setAuthorizedEmails] = useState<string[]>([]);
   const [syncConfig, setSyncConfig] = useState<GoogleSyncConfig>(() => loadSyncConfig());
 
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState<boolean>(false);
-  const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isLoadingTableDate, setIsLoadingTableDate] = useState<boolean>(false);
@@ -105,8 +92,7 @@ export default function App() {
     message: string;
   } | null>(null);
 
-  const authorizedEmailsRef = useRef<string[]>([]);
-  const hasCheckedMigrationRef = useRef<string | null>(null);
+  const hasCheckedMigrationRef = useRef<boolean>(false);
   const stationSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -123,56 +109,21 @@ export default function App() {
     []
   );
 
-  // 1. Listen to Firebase Auth state
+  // Cleanup timers on unmount
   useEffect(() => {
-    const unsubscribe = initAuth(
-      (currentUser) => {
-        setUser(currentUser);
-        setAuthReady(true);
-      },
-      () => {
-        setUser(null);
-        setAuthReady(true);
-        hasCheckedMigrationRef.current = null;
-        setRecords([]);
-        setFallenCaneRecords([]);
-      }
-    );
     return () => {
-      unsubscribe();
       if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
       if (notifyTimerRef.current) clearTimeout(notifyTimerRef.current);
     };
   }, []);
 
-  const handleSignInPrompt = useCallback(async () => {
-    setIsLoggingIn(true);
-    try {
-      await googleSignIn();
-      showNotification('เข้าสู่ระบบ Google และเชื่อมต่อ Firebase สำเร็จ', 'success');
-    } catch (err: any) {
-      const code = err?.code || '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        showNotification('ยกเลิกการเข้าสู่ระบบ Google', 'info');
-      } else {
-        showNotification(
-          'ไม่สามารถเข้าสู่ระบบ Google ได้ กรุณาอนุญาตป๊อปอัปแล้วลองใหม่อีกครั้ง',
-          'error'
-        );
-      }
-    } finally {
-      setIsLoggingIn(false);
-    }
-  }, [showNotification]);
-
-  // 2. Manual & Automatic Google Sheet -> Firebase Migration
+  // 1. Google Sheet -> Firebase Migration (automatic once + manual trigger)
   const runMigrationFromSheet = useCallback(
-    async (activeUser: User, force = false) => {
+    async (force = false) => {
       setIsMigrating(true);
       try {
-        const result = await migrateAllFromGoogleSheetToFirebase(activeUser, {
+        const result = await migrateAllFromGoogleSheetToFirebase({
           webhookUrl: syncConfig.scriptWebhookUrl,
-          authorizedEmails: authorizedEmailsRef.current,
           force,
         });
 
@@ -185,16 +136,20 @@ export default function App() {
           });
         }
 
-        if (result.success) {
-          showNotification(result.message, 'success');
-        } else {
-          showNotification(result.message, 'error');
+        if (force || result.recordsMigrated > 0 || result.fallenCaneMigrated > 0) {
+          if (result.success) {
+            showNotification(result.message, 'success');
+          } else {
+            showNotification(result.message, 'error');
+          }
         }
       } catch (err) {
-        showNotification(
-          extractFriendlyError(err, 'เกิดข้อผิดพลาดในการย้ายข้อมูลเข้า Firebase'),
-          'error'
-        );
+        if (force) {
+          showNotification(
+            extractFriendlyError(err, 'เกิดข้อผิดพลาดในการย้ายข้อมูลเข้า Firebase'),
+            'error'
+          );
+        }
       } finally {
         setIsMigrating(false);
       }
@@ -202,11 +157,10 @@ export default function App() {
     [syncConfig.scriptWebhookUrl, showNotification]
   );
 
-  // 3. Check migration status & auto-migrate existing Google Sheet data on first admin sign-in
+  // 2. Check migration status on first boot without requiring any login
   useEffect(() => {
-    if (!authReady || !user) return;
-    if (hasCheckedMigrationRef.current === user.uid) return;
-    hasCheckedMigrationRef.current = user.uid;
+    if (hasCheckedMigrationRef.current) return;
+    hasCheckedMigrationRef.current = true;
 
     let cancelled = false;
     (async () => {
@@ -218,22 +172,19 @@ export default function App() {
           recordsMigrated: meta.recordsMigrated,
           fallenCaneMigrated: meta.fallenCaneMigrated,
         });
-      } else if (isAdminUser(user)) {
-        await runMigrationFromSheet(user, false);
+      } else {
+        await runMigrationFromSheet(false);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [authReady, user, runMigrationFromSheet]);
+  }, [runMigrationFromSheet]);
 
-  // 4. Realtime subscription: Shared Station & Group Config + Authorized Team Emails
+  // 3. Realtime subscription: Shared Station & Group Config
   useEffect(() => {
-    if (!authReady || !user) return;
-
     const unsubscribe = subscribeStationConfig(
-      user,
       (cfg) => {
         if (!cfg) return;
         if (Array.isArray(cfg.stations) && cfg.stations.length > 0) {
@@ -253,9 +204,6 @@ export default function App() {
         if (cfg.updatedAt > 0) {
           saveStationConfigUpdatedAt(cfg.updatedAt);
         }
-        const safeEmails = Array.isArray(cfg.authorizedEmails) ? cfg.authorizedEmails : [];
-        authorizedEmailsRef.current = safeEmails;
-        setAuthorizedEmails(safeEmails);
         setLastRefreshed(formatNowTime());
       },
       (err) => {
@@ -264,14 +212,11 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, [authReady, user]);
+  }, []);
 
-  // 5. Realtime subscription: Fallen Cane Records
+  // 4. Realtime subscription: Fallen Cane Records
   useEffect(() => {
-    if (!authReady || !user) return;
-
     const unsubscribe = subscribeFallenCaneRecords(
-      user,
       (list) => {
         setFallenCaneRecords(list);
         saveFallenCaneRecords(list);
@@ -283,15 +228,12 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, [authReady, user]);
+  }, []);
 
-  // 6. Realtime subscription: Station Operational Records (scoped by active date or Dashboard all-period)
+  // 5. Realtime subscription: Station Operational Records (scoped by active date or Dashboard all-period)
   useEffect(() => {
-    if (!authReady || !user) return;
-
     setIsLoadingTableDate(true);
     const unsubscribe = subscribeStationRecordsScope(
-      user,
       recordScope,
       (list) => {
         setRecords(list);
@@ -308,7 +250,7 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, [authReady, user, recordScope]);
+  }, [recordScope]);
 
   // Scope handlers for Table & Dashboard
   const handleSelectTableDate = useCallback((nextDate: string) => {
@@ -337,10 +279,6 @@ export default function App() {
   };
 
   const handleManualRefresh = async (showToast = true) => {
-    if (!user) {
-      showNotification('กรุณาเข้าสู่ระบบ Google เพื่อเชื่อมต่อ Firebase Firestore', 'info');
-      return;
-    }
     setIsRefreshing(true);
     setRecordScope((prev) => ({ ...prev }));
     setTimeout(() => {
@@ -352,19 +290,10 @@ export default function App() {
     }, 500);
   };
 
-  const ensureAuthenticatedUser = async (): Promise<User | null> => {
-    if (user) return user;
-    showNotification('กรุณาเข้าสู่ระบบ Google ก่อนบันทึกข้อมูลลง Firebase', 'info');
-    return null;
-  };
-
-  // --- CRUD Handlers (Firebase Firestore) ---
+  // --- CRUD Handlers (Direct to Firebase Firestore) ---
   const handleSaveRecord = async (
     newRecordData: Omit<StationRecord, 'id' | 'createdAt' | 'updatedAt'>
   ) => {
-    const activeUser = await ensureAuthenticatedUser();
-    if (!activeUser) return;
-
     setIsSyncing(true);
     try {
       const id = `REC-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
@@ -376,9 +305,8 @@ export default function App() {
         syncedToGoogleSheet: true,
       };
 
-      await createStationRecordInFirestore(fullRecord, activeUser, authorizedEmailsRef.current);
+      await createStationRecordInFirestore(fullRecord);
 
-      // Ensure active scope shows this date if user immediately views table
       if (tableDate === fullRecord.dateStr) {
         setRecordScope((prev) => (prev.loadAll ? prev : { dateStr: fullRecord.dateStr }));
       }
@@ -395,9 +323,6 @@ export default function App() {
   };
 
   const handleUpdateRecord = async (updated: StationRecord) => {
-    const activeUser = await ensureAuthenticatedUser();
-    if (!activeUser) return;
-
     setIsSyncing(true);
     try {
       const nextRec: StationRecord = {
@@ -405,7 +330,7 @@ export default function App() {
         updatedAt: Date.now(),
         syncedToGoogleSheet: true,
       };
-      await updateStationRecordInFirestore(nextRec, activeUser, authorizedEmailsRef.current);
+      await updateStationRecordInFirestore(nextRec);
       showNotification(`อัปเดตข้อมูล ${updated.stationName} ใน Firebase เรียบร้อยแล้ว`, 'success');
     } catch (err) {
       showNotification(
@@ -418,9 +343,6 @@ export default function App() {
   };
 
   const handleDeleteRecord = async (id: string) => {
-    const activeUser = await ensureAuthenticatedUser();
-    if (!activeUser) return;
-
     const target = records.find((r) => r.id === id);
     try {
       await deleteStationRecordInFirestore(id);
@@ -436,9 +358,6 @@ export default function App() {
   const handleSaveFallenCaneRecord = async (
     recordData: Omit<FallenCaneRecord, 'id' | 'createdAt' | 'updatedAt'>
   ) => {
-    const activeUser = await ensureAuthenticatedUser();
-    if (!activeUser) return;
-
     setIsSyncing(true);
     try {
       const id = `FALLEN-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
@@ -449,7 +368,7 @@ export default function App() {
         updatedAt: Date.now(),
         syncedToGoogleSheet: true,
       };
-      await createFallenCaneRecordInFirestore(fullRecord, activeUser, authorizedEmailsRef.current);
+      await createFallenCaneRecordInFirestore(fullRecord);
       showNotification(
         `บันทึกรายงานอ้อยตกหล่น (${fullRecord.stationName}) ลง Firebase เรียบร้อยแล้ว`,
         'success'
@@ -465,9 +384,6 @@ export default function App() {
   };
 
   const handleDeleteFallenCaneRecord = async (id: string) => {
-    const activeUser = await ensureAuthenticatedUser();
-    if (!activeUser) return;
-
     const target = fallenCaneRecords.find((r) => r.id === id);
     try {
       await deleteFallenCaneRecordInFirestore(id);
@@ -489,7 +405,7 @@ export default function App() {
     showNotification('บันทึกการตั้งค่าการเชื่อมโยงฐานข้อมูลเดิมแล้ว', 'info');
   };
 
-  // --- Station & Group Config Handlers (Firebase Realtime) ---
+  // --- Station & Group Config Handlers (Direct Firebase Realtime) ---
   const handleUpdateStationConfig = async (
     nextStations: StationItem[],
     nextGroups: StationGroup[],
@@ -509,34 +425,25 @@ export default function App() {
     saveStationGroups(normalizedGroups);
     saveStationConfigUpdatedAt(updatedAt);
 
-    if (!user) {
-      showNotification('บันทึกไว้ในเครื่องแล้ว กรุณาเข้าสู่ระบบ Google เพื่อซิงก์ขึ้น Firebase', 'info');
-      return;
-    }
-
     if (renameInfo?.updateRecords && renameInfo.oldName !== renameInfo.newName) {
       const affected = records.filter((r) => r.stationName === renameInfo.oldName);
       for (const rec of affected) {
-        await updateStationRecordInFirestore(
-          { ...rec, stationName: renameInfo.newName, updatedAt: Date.now() },
-          user,
-          authorizedEmailsRef.current
-        ).catch(() => {});
+        await updateStationRecordInFirestore({
+          ...rec,
+          stationName: renameInfo.newName,
+          updatedAt: Date.now(),
+        }).catch(() => {});
       }
     }
 
     if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
     stationSyncTimerRef.current = setTimeout(async () => {
       try {
-        await saveStationConfigInFirestore(
-          {
-            stations: normalizedStations,
-            groups: normalizedGroups,
-            updatedAt,
-            authorizedEmails: authorizedEmailsRef.current,
-          },
-          user
-        );
+        await saveStationConfigInFirestore({
+          stations: normalizedStations,
+          groups: normalizedGroups,
+          updatedAt,
+        });
       } catch (err) {
         showNotification(
           extractFriendlyError(err, 'ไม่สามารถซิงก์การตั้งค่าสถานีขึ้น Firebase ได้'),
@@ -556,9 +463,6 @@ export default function App() {
   };
 
   const handlePushStationConfigToCloud = async () => {
-    const activeUser = await ensureAuthenticatedUser();
-    if (!activeUser) return;
-
     setIsSyncing(true);
     try {
       if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
@@ -569,15 +473,11 @@ export default function App() {
         .sort((a, b) => a.order - b.order)
         .map((g, idx) => ({ ...g, order: idx }));
 
-      await saveStationConfigInFirestore(
-        {
-          stations: normalizedStations,
-          groups: normalizedGroups,
-          updatedAt: Date.now(),
-          authorizedEmails: authorizedEmailsRef.current,
-        },
-        activeUser
-      );
+      await saveStationConfigInFirestore({
+        stations: normalizedStations,
+        groups: normalizedGroups,
+        updatedAt: Date.now(),
+      });
       showNotification('ซิงก์รายการสถานีและกลุ่มขึ้น Firebase เรียบร้อยแล้ว', 'success');
     } catch (err) {
       showNotification(extractFriendlyError(err, 'ซิงก์การตั้งค่าขึ้น Firebase ไม่สำเร็จ'), 'error');
@@ -594,53 +494,18 @@ export default function App() {
     setStations(defaults.stations);
     setStationGroups(defaults.groups);
 
-    if (user) {
-      try {
-        await saveStationConfigInFirestore(
-          {
-            stations: defaults.stations,
-            groups: defaults.groups,
-            updatedAt,
-            authorizedEmails: authorizedEmailsRef.current,
-          },
-          user
-        );
-      } catch (err) {
-        showNotification(extractFriendlyError(err, 'รีเซ็ตข้อมูลใน Firebase ไม่สำเร็จ'), 'error');
-        return;
-      }
+    try {
+      await saveStationConfigInFirestore({
+        stations: defaults.stations,
+        groups: defaults.groups,
+        updatedAt,
+      });
+    } catch (err) {
+      showNotification(extractFriendlyError(err, 'รีเซ็ตข้อมูลใน Firebase ไม่สำเร็จ'), 'error');
+      return;
     }
 
     showNotification(`รีเซ็ตรายชื่อสถานีกลับเป็นค่าเริ่มต้น (${defaults.stations.length} สถานี) แล้ว`, 'info');
-  };
-
-  const handleUpdateAuthorizedEmails = async (nextEmails: string[]) => {
-    const activeUser = await ensureAuthenticatedUser();
-    if (!activeUser) return;
-
-    authorizedEmailsRef.current = nextEmails;
-    setAuthorizedEmails(nextEmails);
-
-    try {
-      await saveStationConfigInFirestore(
-        {
-          stations,
-          groups: stationGroups,
-          updatedAt: Date.now(),
-          authorizedEmails: nextEmails,
-        },
-        activeUser
-      );
-      showNotification('อัปเดตรายชื่ออีเมลทีมงานที่มีสิทธิ์เข้าถึง Firebase แล้ว', 'success');
-    } catch (err) {
-      showNotification(extractFriendlyError(err, 'ไม่สามารถอัปเดตสิทธิ์ทีมงานได้'), 'error');
-    }
-  };
-
-  const handleManualMigration = async () => {
-    const activeUser = await ensureAuthenticatedUser();
-    if (!activeUser) return;
-    await runMigrationFromSheet(activeUser, true);
   };
 
   return (
@@ -649,14 +514,8 @@ export default function App() {
       <Header
         currentTab={currentTab}
         onTabChange={handleTabChange}
-        user={user}
-        isLoggingIn={isLoggingIn}
         fallenCaneCount={fallenCaneRecords.length}
         stationCount={stations.length}
-        syncStatus={{
-          sheetConnected: !!user,
-          driveConnected: !!user,
-        }}
         onRefreshFromGoogle={() => handleManualRefresh(true)}
         isRefreshing={isRefreshing}
         lastRefreshed={lastRefreshed}
@@ -687,34 +546,6 @@ export default function App() {
 
       {/* Main Tab Views */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-5">
-        {/* Firebase Google Sign-in Prompt when logged out */}
-        {authReady && !user && (
-          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-                <Flame className="w-5 h-5" />
-              </div>
-              <div>
-                <h2 className="text-sm font-bold text-amber-950">
-                  เข้าสู่ระบบ Google เพื่อเชื่อมต่อฐานข้อมูล Firebase Firestore
-                </h2>
-                <p className="text-xs text-amber-800 mt-0.5 leading-relaxed">
-                  ระบบได้ย้ายฐานข้อมูลหลักไปยัง Google Firebase เพื่อการบันทึกและเปิดดูรูปภาพที่รวดเร็วแบบเรียลไทม์ กรุณาเข้าสู่ระบบก่อนบันทึกหรือดึงข้อมูล
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleSignInPrompt}
-              disabled={isLoggingIn}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>{isLoggingIn ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ Google'}</span>
-            </button>
-          </div>
-        )}
-
         {/* Active Sheet -> Firebase Migration Progress Banner */}
         {isMigrating && (
           <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex items-center gap-3 text-xs text-emerald-900 font-medium">
@@ -731,7 +562,6 @@ export default function App() {
             stationGroups={stationGroups}
             onSaveRecord={handleSaveRecord}
             isSyncing={isSyncing}
-            userEmail={user?.email}
           />
         )}
 
@@ -743,7 +573,6 @@ export default function App() {
             onDeleteFallenCane={handleDeleteFallenCaneRecord}
             fallenCaneRecords={fallenCaneRecords}
             isSyncing={isSyncing}
-            userEmail={user?.email}
           />
         )}
 
@@ -762,7 +591,7 @@ export default function App() {
             isSyncing={isSyncing}
             isRefreshing={isRefreshing}
             lastRefreshed={lastRefreshed}
-            googleConnected={!!user}
+            googleConnected={true}
           />
         )}
 
@@ -787,16 +616,12 @@ export default function App() {
             onSaveSyncConfig={handleSaveSyncConfig}
             onPushToCloud={handlePushStationConfigToCloud}
             onPullFromCloud={() => handleManualRefresh(true)}
-            onMigrateFromSheet={handleManualMigration}
+            onMigrateFromSheet={() => runMigrationFromSheet(true)}
             isMigrating={isMigrating}
             migrationStatus={migrationStatus}
-            authorizedEmails={authorizedEmails}
-            onUpdateAuthorizedEmails={handleUpdateAuthorizedEmails}
-            isAdmin={isAdminUser(user)}
             isSyncing={isSyncing}
             isRefreshing={isRefreshing}
             lastRefreshed={lastRefreshed}
-            googleUserEmail={user?.email}
           />
         )}
 
@@ -804,7 +629,6 @@ export default function App() {
           <AppsScriptView
             syncConfig={syncConfig}
             onSaveSyncConfig={handleSaveSyncConfig}
-            googleUserEmail={user?.email}
           />
         )}
       </main>
@@ -816,7 +640,7 @@ export default function App() {
             ระบบรายงานสถานการณ์สถานีขนถ่ายอ้อย • โรงงานน้ำตาลราชสีมา ปีการผลิต 2569/70 ({stations.length} สถานี)
           </span>
           <span className="text-emerald-700 font-medium">
-            ฐานข้อมูล Google Firebase Firestore แบบเรียลไทม์
+            เชื่อมต่อฐานข้อมูล Google Firebase Firestore โดยตรง
           </span>
         </div>
       </footer>

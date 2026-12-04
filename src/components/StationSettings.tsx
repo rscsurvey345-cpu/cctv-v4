@@ -21,7 +21,6 @@ import {
   Code2,
   Cloud,
   Database,
-  Users,
 } from 'lucide-react';
 import { AppsScriptView } from './AppsScriptView';
 
@@ -45,13 +44,9 @@ interface StationSettingsProps {
     recordsMigrated: number;
     fallenCaneMigrated: number;
   } | null;
-  authorizedEmails?: string[];
-  onUpdateAuthorizedEmails?: (emails: string[]) => void;
-  isAdmin?: boolean;
   isSyncing?: boolean;
   isRefreshing?: boolean;
   lastRefreshed?: string;
-  googleUserEmail?: string | null;
 }
 
 export const StationSettings: React.FC<StationSettingsProps> = ({
@@ -66,16 +61,10 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
   onMigrateFromSheet,
   isMigrating = false,
   migrationStatus = null,
-  authorizedEmails = [],
-  onUpdateAuthorizedEmails,
-  isAdmin = false,
   isSyncing = false,
   isRefreshing = false,
   lastRefreshed = '',
-  googleUserEmail,
 }) => {
-  const [newTeamEmail, setNewTeamEmail] = useState('');
-  const [teamEmailError, setTeamEmailError] = useState<string | null>(null);
   // New Station Form State
   const [newStationName, setNewStationName] = useState('');
   const [newStationGroupId, setNewStationGroupId] = useState<string>('');
@@ -609,81 +598,6 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
               </span>
             </div>
           )}
-
-          {isAdmin && onUpdateAuthorizedEmails && (
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                  <Users className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>อีเมลทีมงานที่อนุญาตให้ร่วมดูและบันทึกข้อมูล Firebase ({authorizedEmails.length}/20)</span>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {authorizedEmails.map((em) => (
-                  <span
-                    key={em}
-                    className="inline-flex items-center gap-1 bg-white border border-slate-200 text-slate-700 text-[11px] px-2.5 py-1 rounded-lg"
-                  >
-                    <span>{em}</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateAuthorizedEmails(authorizedEmails.filter((item) => item !== em))
-                      }
-                      className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                      title="ลบสิทธิ์อีเมลนี้"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                ))}
-                {authorizedEmails.length === 0 && (
-                  <span className="text-[11px] text-slate-400">
-                    ยังไม่ได้เพิ่มอีเมลทีมงานอื่น (ผู้ดูแลระบบหลักสามารถใช้งานได้ทุกอุปกรณ์)
-                  </span>
-                )}
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="email"
-                  value={newTeamEmail}
-                  onChange={(e) => {
-                    setNewTeamEmail(e.target.value);
-                    if (teamEmailError) setTeamEmailError(null);
-                  }}
-                  placeholder="เพิ่มอีเมล Google ของเจ้าหน้าที่ เช่น staff@gmail.com..."
-                  className="flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 outline-hidden focus:border-emerald-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const cleaned = newTeamEmail.trim().toLowerCase();
-                    if (!cleaned || !cleaned.includes('@')) {
-                      setTeamEmailError('กรุณากรอกอีเมลให้ถูกต้อง');
-                      return;
-                    }
-                    if (authorizedEmails.includes(cleaned)) {
-                      setTeamEmailError('อีเมลนี้อยู่ในรายการแล้ว');
-                      return;
-                    }
-                    if (authorizedEmails.length >= 20) {
-                      setTeamEmailError('เพิ่มได้สูงสุด 20 อีเมล');
-                      return;
-                    }
-                    onUpdateAuthorizedEmails([...authorizedEmails, cleaned]);
-                    setNewTeamEmail('');
-                    setTeamEmailError(null);
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
-                >
-                  เพิ่มสิทธิ์
-                </button>
-              </div>
-              {teamEmailError && (
-                <p className="text-[11px] text-rose-600">{teamEmailError}</p>
-              )}
-            </div>
-          )}
         </div>
       </div>
 
@@ -693,7 +607,6 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
           <AppsScriptView
             syncConfig={syncConfig}
             onSaveSyncConfig={onSaveSyncConfig}
-            googleUserEmail={googleUserEmail}
           />
         </div>
       )}

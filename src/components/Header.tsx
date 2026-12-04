@@ -1,13 +1,9 @@
 import React from 'react';
 import { ViewTab } from '../types';
-import { User } from 'firebase/auth';
-import { googleSignIn, googleSignOut } from '../lib/firebase';
 import {
   ClipboardEdit,
   TableProperties,
   BarChart3,
-  FileSpreadsheet,
-  LogOut,
   Sparkles,
   CheckCircle2,
   RefreshCw,
@@ -18,15 +14,8 @@ import {
 interface HeaderProps {
   currentTab: ViewTab;
   onTabChange: (tab: ViewTab) => void;
-  user: User | null;
-  isLoggingIn: boolean;
   fallenCaneCount?: number;
   stationCount?: number;
-  syncStatus: {
-    sheetConnected: boolean;
-    driveConnected: boolean;
-    lastSynced?: string;
-  };
   onRefreshFromGoogle?: () => void;
   isRefreshing?: boolean;
   lastRefreshed?: string;
@@ -35,29 +24,12 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   currentTab,
   onTabChange,
-  user,
-  isLoggingIn,
   fallenCaneCount = 0,
   stationCount = 43,
-  syncStatus,
   onRefreshFromGoogle,
   isRefreshing = false,
   lastRefreshed = '',
 }) => {
-  const handleAuthAction = async () => {
-    if (user) {
-      if (window.confirm('คุณต้องการออกจากระบบ Google หรือไม่?')) {
-        await googleSignOut();
-      }
-    } else {
-      try {
-        await googleSignIn();
-      } catch (err: any) {
-        console.error('Sign in error:', err);
-      }
-    }
-  };
-
   return (
     <header className="bg-white border-b border-emerald-100 shadow-xs sticky top-0 z-30">
       {/* Top Utility Bar */}
@@ -90,28 +62,10 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            {user ? (
-              <div className="flex items-center gap-2 bg-emerald-900/60 px-2.5 py-0.5 rounded-full border border-emerald-700/50">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="truncate max-w-[160px]">{user.displayName || user.email}</span>
-                <button
-                  onClick={handleAuthAction}
-                  title="ออกจากระบบ"
-                  className="hover:text-rose-300 ml-1 p-0.5 transition-colors cursor-pointer"
-                >
-                  <LogOut className="w-3 h-3" />
-                </button>
-              </div>
-            ) : (
-              <button
-                onClick={handleAuthAction}
-                disabled={isLoggingIn}
-                className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-0.5 rounded-full transition-colors font-medium shadow-xs cursor-pointer"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>{isLoggingIn ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ Google (Firebase)'}</span>
-              </button>
-            )}
+            <div className="flex items-center gap-1.5 bg-emerald-900/60 px-2.5 py-0.5 rounded-full border border-emerald-700/50">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>เชื่อมต่อฐานข้อมูลโดยตรง</span>
+            </div>
           </div>
         </div>
       </div>

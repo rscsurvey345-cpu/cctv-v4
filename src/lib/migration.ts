@@ -1,4 +1,3 @@
-import { User } from 'firebase/auth';
 import {
   DEFAULT_SCRIPT_WEBHOOK_URL,
   TARGET_SPREADSHEET_ID,
@@ -27,12 +26,12 @@ export interface MigrationResult {
 /**
  * Fetches all existing records, fallen cane reports, and station/group configuration
  * from Google Sheet (Apps Script Web App) + any local unsynced items,
- * and migrates them cleanly into Google Firebase Firestore.
+ * and migrates them cleanly into Google Firebase Firestore without requiring login.
  */
-export async function migrateAllFromGoogleSheetToFirebase(
-  user: User,
-  options?: { webhookUrl?: string; authorizedEmails?: string[]; force?: boolean }
-): Promise<MigrationResult> {
+export async function migrateAllFromGoogleSheetToFirebase(options?: {
+  webhookUrl?: string;
+  force?: boolean;
+}): Promise<MigrationResult> {
   if (!options?.force) {
     const existingMeta = await getMigrationMeta();
     if (existingMeta && existingMeta.migratedAt > 0) {
@@ -59,7 +58,6 @@ export async function migrateAllFromGoogleSheetToFirebase(
     };
   }
 
-  // Merge Google Sheet rows with any unsynced localStorage records
   const localRecords = loadRecords();
   const recordMap = new Map<string, StationRecord>();
   for (const r of sheetRes.records) {
@@ -84,54 +82,40 @@ export async function migrateAllFromGoogleSheetToFirebase(
 
   const allRecords = Array.from(recordMap.values());
   const allFallen = Array.from(fallenMap.values());
-  const authEmails = options?.authorizedEmails || [];
 
   const { recordsCount, fallenCount } = await batchUpsertRecordsToFirestore(
     allRecords,
-    allFallen,
-    user,
-    authEmails
+    allFallen
   );
 
   let stationConfigMigrated = false;
   const cloudCfg = sheetRes.stationConfig;
   if (cloudCfg && Array.isArray(cloudCfg.stations) && cloudCfg.stations.length > 0) {
-    await saveStationConfigInFirestore(
-      {
-        stations: cloudCfg.stations,
-        groups: cloudCfg.groups || [],
-        updatedAt: cloudCfg.updatedAt || Date.now(),
-        authorizedEmails: authEmails,
-      },
-      user
-    );
+    await saveStationConfigInFirestore({
+      stations: cloudCfg.stations,
+      groups: cloudCfg.groups || [],
+      updatedAt: cloudCfg.updatedAt || Date.now(),
+    });
     stationConfigMigrated = true;
   } else {
     const localStations = loadStationItems();
     const localGroups = loadStationGroups();
     if (localStations.length > 0) {
-      await saveStationConfigInFirestore(
-        {
-          stations: localStations,
-          groups: localGroups,
-          updatedAt: Date.now(),
-          authorizedEmails: authEmails,
-        },
-        user
-      );
+      await saveStationConfigInFirestore({
+        stations: localStations,
+        groups: localGroups,
+        updatedAt: Date.now(),
+      });
       stationConfigMigrated = true;
     }
   }
 
-  await saveMigrationMeta(
-    {
-      recordsMigrated: recordsCount,
-      fallenCaneMigrated: fallenCount,
-      stationConfigMigrated,
-      sourceSpreadsheetId: TARGET_SPREADSHEET_ID,
-    },
-    user
-  );
+  await saveMigrationMeta({
+    recordsMigrated: recordsCount,
+    fallenCaneMigrated: fallenCount,
+    stationConfigMigrated,
+    sourceSpreadsheetId: TARGET_SPREADSHEET_ID,
+  });
 
   return {
     success: true,

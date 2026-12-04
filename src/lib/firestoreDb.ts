@@ -4,7 +4,6 @@ import {
   getDoc,
   getDocs,
   setDoc,
-  updateDoc,
   deleteDoc,
   query,
   where,
@@ -13,7 +12,6 @@ import {
   serverTimestamp,
   Unsubscribe,
 } from 'firebase/firestore';
-import { User } from 'firebase/auth';
 import { db, auth } from './firebase';
 import {
   StationRecord,
@@ -22,8 +20,6 @@ import {
   StationGroup,
   StatusType,
 } from '../types';
-
-export const ADMIN_EMAIL = 'rscsurvey345@gmail.com';
 
 export enum OperationType {
   CREATE = 'create',
@@ -106,28 +102,9 @@ function sanitizeBuddhistYear(val: unknown, dateStr: string): number {
   return isNaN(y) ? 2569 : y + 543;
 }
 
-function sanitizeAuthorizedEmails(emails?: string[]): string[] {
-  if (!Array.isArray(emails)) return [];
-  const unique = Array.from(
-    new Set(
-      emails
-        .map((e) => String(e || '').trim().toLowerCase())
-        .filter((e) => e.includes('@') && e.length <= 160)
-    )
-  );
-  return unique.slice(0, 20);
-}
-
-export function isAdminUser(user: User | null): boolean {
-  return Boolean(user && user.emailVerified && user.email === ADMIN_EMAIL);
-}
-
 function buildStationRecordPayload(
   rec: StationRecord,
-  user: User,
-  authorizedEmails: string[],
   isCreate: boolean,
-  existingOwnerUid?: string,
   existingServerCreatedAt?: any
 ) {
   const dateStr = sanitizeDateStr(rec.dateStr);
@@ -153,12 +130,9 @@ function buildStationRecordPayload(
     craneImageUrl: craneUrl,
     craneImageName: clampStr(rec.craneImageName, 200),
     note: clampStr(rec.note, 1000),
-    recordedBy: clampStr(rec.recordedBy || user.displayName || user.email?.split('@')[0] || 'ผู้บันทึก', 120),
+    recordedBy: clampStr(rec.recordedBy || 'เจ้าหน้าที่หน้าลาน', 120),
     createdAt: Math.max(1, Math.round(Number(rec.createdAt) || Date.now())),
     updatedAt: Math.max(1, Math.round(Number(rec.updatedAt) || Date.now())),
-    ownerUid: isCreate ? user.uid : existingOwnerUid || user.uid,
-    ownerEmail: clampStr(user.email || '', 160),
-    authorizedEmails: sanitizeAuthorizedEmails(authorizedEmails),
     serverUpdatedAt: serverTimestamp(),
   };
 
@@ -173,15 +147,14 @@ function buildStationRecordPayload(
 
 function buildFallenCanePayload(
   rec: FallenCaneRecord,
-  user: User,
-  authorizedEmails: string[],
-  isCreate: boolean
+  isCreate: boolean,
+  existingServerCreatedAt?: any
 ) {
   const dateStr = sanitizeDateStr(rec.dateStr);
   const safeId = sanitizeId(rec.id, 'FALLEN');
   const imageUrl = clampStr(rec.imageUrl || rec.driveUrl, 260000) || '-';
 
-  return {
+  const payload: Record<string, any> = {
     id: safeId,
     stationName: clampStr(rec.stationName || 'ไม่ระบุสถานี', 160).trim() || 'ไม่ระบุสถานี',
     dateStr,
@@ -191,15 +164,19 @@ function buildFallenCanePayload(
     imageName: clampStr(rec.imageName, 200),
     driveUrl: clampStr(rec.driveUrl || (imageUrl.startsWith('http') ? imageUrl : ''), 500),
     note: clampStr(rec.note, 1000),
-    recordedBy: clampStr(rec.recordedBy || user.displayName || user.email?.split('@')[0] || 'ผู้บันทึก', 120),
+    recordedBy: clampStr(rec.recordedBy || 'เจ้าหน้าที่หน้าลาน', 120),
     createdAt: Math.max(1, Math.round(Number(rec.createdAt) || Date.now())),
     updatedAt: Math.max(1, Math.round(Number(rec.updatedAt) || Date.now())),
-    ownerUid: user.uid,
-    ownerEmail: clampStr(user.email || '', 160),
-    authorizedEmails: sanitizeAuthorizedEmails(authorizedEmails),
-    ...(isCreate ? { serverCreatedAt: serverTimestamp() } : {}),
     serverUpdatedAt: serverTimestamp(),
   };
+
+  if (isCreate) {
+    payload.serverCreatedAt = serverTimestamp();
+  } else if (existingServerCreatedAt) {
+    payload.serverCreatedAt = existingServerCreatedAt;
+  }
+
+  return payload;
 }
 
 function docToStationRecord(data: Record<string, any>): StationRecord {
@@ -216,12 +193,11 @@ function docToStationRecord(data: Record<string, any>): StationRecord {
     craneImageUrl: data.craneImageUrl || undefined,
     craneImageName: data.craneImageName || undefined,
     note: data.note || '',
-    recordedBy: data.recordedBy || 'ผู้บันทึก',
+    recordedBy: data.recordedBy || 'เจ้าหน้าที่หน้าลาน',
     createdAt: Number(data.createdAt || Date.now()),
     updatedAt: Number(data.updatedAt || Date.now()),
     syncedToGoogleSheet: true,
-    ownerUid: data.ownerUid,
-  } as StationRecord;
+  };
 }
 
 function docToFallenCaneRecord(data: Record<string, any>): FallenCaneRecord {
@@ -235,7 +211,7 @@ function docToFallenCaneRecord(data: Record<string, any>): FallenCaneRecord {
     imageName: data.imageName || undefined,
     driveUrl: data.driveUrl || undefined,
     note: data.note || '',
-    recordedBy: data.recordedBy || 'ผู้บันทึก',
+    recordedBy: data.recordedBy || 'เจ้าหน้าที่หน้าลาน',
     createdAt: Number(data.createdAt || Date.now()),
     updatedAt: Number(data.updatedAt || Date.now()),
     syncedToGoogleSheet: true,
@@ -243,51 +219,35 @@ function docToFallenCaneRecord(data: Record<string, any>): FallenCaneRecord {
 }
 
 // --- CRUD: Station Records ---
-export async function createStationRecordInFirestore(
-  rec: StationRecord,
-  user: User,
-  authorizedEmails: string[] = []
-): Promise<void> {
+export async function createStationRecordInFirestore(rec: StationRecord): Promise<void> {
   const safeId = sanitizeId(rec.id, 'REC');
   const path = `station_records/${safeId}`;
   try {
-    const payload = buildStationRecordPayload({ ...rec, id: safeId }, user, authorizedEmails, true);
+    const payload = buildStationRecordPayload({ ...rec, id: safeId }, true);
     await setDoc(doc(db, 'station_records', safeId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
 }
 
-export async function updateStationRecordInFirestore(
-  rec: StationRecord,
-  user: User,
-  authorizedEmails: string[] = []
-): Promise<void> {
+export async function updateStationRecordInFirestore(rec: StationRecord): Promise<void> {
   const safeId = sanitizeId(rec.id, 'REC');
   const path = `station_records/${safeId}`;
   try {
     const docRef = doc(db, 'station_records', safeId);
     const snap = await getDoc(docRef);
     if (!snap.exists()) {
-      const createPayload = buildStationRecordPayload(
-        { ...rec, id: safeId },
-        user,
-        authorizedEmails,
-        true
-      );
+      const createPayload = buildStationRecordPayload({ ...rec, id: safeId }, true);
       await setDoc(docRef, createPayload);
       return;
     }
     const existingData = snap.data();
     const payload = buildStationRecordPayload(
       { ...rec, id: safeId },
-      user,
-      authorizedEmails,
       false,
-      existingData.ownerUid,
       existingData.serverCreatedAt
     );
-    await updateDoc(docRef, payload);
+    await setDoc(docRef, payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -304,15 +264,11 @@ export async function deleteStationRecordInFirestore(recordId: string): Promise<
 }
 
 // --- CRUD: Fallen Cane Records ---
-export async function createFallenCaneRecordInFirestore(
-  rec: FallenCaneRecord,
-  user: User,
-  authorizedEmails: string[] = []
-): Promise<void> {
+export async function createFallenCaneRecordInFirestore(rec: FallenCaneRecord): Promise<void> {
   const safeId = sanitizeId(rec.id, 'FALLEN');
   const path = `fallen_cane_records/${safeId}`;
   try {
-    const payload = buildFallenCanePayload({ ...rec, id: safeId }, user, authorizedEmails, true);
+    const payload = buildFallenCanePayload({ ...rec, id: safeId }, true);
     await setDoc(doc(db, 'fallen_cane_records', safeId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -334,22 +290,16 @@ export interface FirestoreStationConfigData {
   stations: StationItem[];
   groups: StationGroup[];
   updatedAt: number;
-  authorizedEmails: string[];
 }
 
-export async function saveStationConfigInFirestore(
-  config: {
-    stations: StationItem[];
-    groups: StationGroup[];
-    updatedAt: number;
-    authorizedEmails?: string[];
-  },
-  user: User
-): Promise<void> {
+export async function saveStationConfigInFirestore(config: {
+  stations: StationItem[];
+  groups: StationGroup[];
+  updatedAt: number;
+}): Promise<void> {
   const path = 'station_config/default';
   try {
     const docRef = doc(db, 'station_config', 'default');
-    const snap = await getDoc(docRef);
     const normalizedStations = config.stations.slice(0, 200).map((s, idx) => ({
       id: clampStr(s.id || `ST-${idx + 1}`, 80),
       name: clampStr(s.name, 160).trim(),
@@ -361,190 +311,72 @@ export async function saveStationConfigInFirestore(
       name: clampStr(g.name, 120).trim(),
       order: idx,
     }));
-    const safeEmails = sanitizeAuthorizedEmails(config.authorizedEmails);
 
-    if (snap.exists()) {
-      await updateDoc(docRef, {
-        stations: normalizedStations,
-        groups: normalizedGroups,
-        updatedAt: Math.max(1, Math.round(config.updatedAt || Date.now())),
-        serverUpdatedAt: serverTimestamp(),
-        updatedByEmail: clampStr(user.email || '', 160),
-        authorizedEmails: safeEmails,
-      });
-    } else {
-      await setDoc(docRef, {
-        stations: normalizedStations,
-        groups: normalizedGroups,
-        updatedAt: Math.max(1, Math.round(config.updatedAt || Date.now())),
-        serverUpdatedAt: serverTimestamp(),
-        ownerUid: user.uid,
-        updatedByEmail: clampStr(user.email || '', 160),
-        authorizedEmails: safeEmails,
-      });
-    }
+    await setDoc(docRef, {
+      stations: normalizedStations,
+      groups: normalizedGroups,
+      updatedAt: Math.max(1, Math.round(config.updatedAt || Date.now())),
+      serverUpdatedAt: serverTimestamp(),
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
-// --- Realtime Listeners ---
+// --- Realtime Listeners (Direct Operational Sync) ---
 export function subscribeStationRecordsScope(
-  user: User,
   scope: { dateStr?: string; loadAll?: boolean },
   onData: (records: StationRecord[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
   const colRef = collection(db, 'station_records');
-  const admin = isAdminUser(user);
+  const q = scope.loadAll
+    ? colRef
+    : query(colRef, where('dateStr', '==', scope.dateStr || sanitizeDateStr('')));
 
-  const handleError = (err: unknown) => {
-    try {
-      handleFirestoreError(err, OperationType.LIST, 'station_records');
-    } catch (wrapped: any) {
-      if (onError) onError(wrapped);
-    }
-  };
-
-  if (admin) {
-    const q = scope.loadAll
-      ? colRef
-      : query(colRef, where('dateStr', '==', scope.dateStr || sanitizeDateStr('')));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const list = snapshot.docs
-          .map((d) => docToStationRecord(d.data()))
-          .sort((a, b) => b.createdAt - a.createdAt);
-        onData(list);
-      },
-      handleError
-    );
-  }
-
-  // Non-admin verified operator: single-field queries merged client-side (zero composite index required)
-  const ownedMap = new Map<string, StationRecord>();
-  const sharedMap = new Map<string, StationRecord>();
-
-  const emitMerged = () => {
-    const combined = new Map<string, StationRecord>([...sharedMap, ...ownedMap]);
-    const list = Array.from(combined.values())
-      .filter((r) => scope.loadAll || !scope.dateStr || r.dateStr === scope.dateStr)
-      .sort((a, b) => b.createdAt - a.createdAt);
-    onData(list);
-  };
-
-  const unsubOwned = onSnapshot(
-    query(colRef, where('ownerUid', '==', user.uid)),
-    (snap) => {
-      ownedMap.clear();
-      snap.docs.forEach((d) => {
-        const rec = docToStationRecord(d.data());
-        ownedMap.set(rec.id, rec);
-      });
-      emitMerged();
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => docToStationRecord(d.data()))
+        .sort((a, b) => b.createdAt - a.createdAt);
+      onData(list);
     },
-    handleError
-  );
-
-  let unsubShared: Unsubscribe = () => {};
-  if (user.email) {
-    unsubShared = onSnapshot(
-      query(colRef, where('authorizedEmails', 'array-contains', user.email.toLowerCase())),
-      (snap) => {
-        sharedMap.clear();
-        snap.docs.forEach((d) => {
-          const rec = docToStationRecord(d.data());
-          sharedMap.set(rec.id, rec);
-        });
-        emitMerged();
-      },
-      () => {
-        // If no shared records match yet, keep owned records active
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'station_records');
+      } catch (wrapped: any) {
+        if (onError) onError(wrapped);
       }
-    );
-  }
-
-  return () => {
-    unsubOwned();
-    unsubShared();
-  };
+    }
+  );
 }
 
 export function subscribeFallenCaneRecords(
-  user: User,
   onData: (records: FallenCaneRecord[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
   const colRef = collection(db, 'fallen_cane_records');
-  const admin = isAdminUser(user);
 
-  const handleError = (err: unknown) => {
-    try {
-      handleFirestoreError(err, OperationType.LIST, 'fallen_cane_records');
-    } catch (wrapped: any) {
-      if (onError) onError(wrapped);
-    }
-  };
-
-  if (admin) {
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const list = snapshot.docs
-          .map((d) => docToFallenCaneRecord(d.data()))
-          .sort((a, b) => b.createdAt - a.createdAt);
-        onData(list);
-      },
-      handleError
-    );
-  }
-
-  const ownedMap = new Map<string, FallenCaneRecord>();
-  const sharedMap = new Map<string, FallenCaneRecord>();
-
-  const emitMerged = () => {
-    const combined = new Map<string, FallenCaneRecord>([...sharedMap, ...ownedMap]);
-    onData(Array.from(combined.values()).sort((a, b) => b.createdAt - a.createdAt));
-  };
-
-  const unsubOwned = onSnapshot(
-    query(colRef, where('ownerUid', '==', user.uid)),
-    (snap) => {
-      ownedMap.clear();
-      snap.docs.forEach((d) => {
-        const rec = docToFallenCaneRecord(d.data());
-        ownedMap.set(rec.id, rec);
-      });
-      emitMerged();
+  return onSnapshot(
+    colRef,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => docToFallenCaneRecord(d.data()))
+        .sort((a, b) => b.createdAt - a.createdAt);
+      onData(list);
     },
-    handleError
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'fallen_cane_records');
+      } catch (wrapped: any) {
+        if (onError) onError(wrapped);
+      }
+    }
   );
-
-  let unsubShared: Unsubscribe = () => {};
-  if (user.email) {
-    unsubShared = onSnapshot(
-      query(colRef, where('authorizedEmails', 'array-contains', user.email.toLowerCase())),
-      (snap) => {
-        sharedMap.clear();
-        snap.docs.forEach((d) => {
-          const rec = docToFallenCaneRecord(d.data());
-          sharedMap.set(rec.id, rec);
-        });
-        emitMerged();
-      },
-      () => {}
-    );
-  }
-
-  return () => {
-    unsubOwned();
-    unsubShared();
-  };
 }
 
 export function subscribeStationConfig(
-  user: User,
   onData: (config: FirestoreStationConfigData | null) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
@@ -561,47 +393,46 @@ export function subscribeStationConfig(
         stations: Array.isArray(data.stations) ? data.stations : [],
         groups: Array.isArray(data.groups) ? data.groups : [],
         updatedAt: Number(data.updatedAt || 0),
-        authorizedEmails: Array.isArray(data.authorizedEmails) ? data.authorizedEmails : [],
       });
     },
     (err) => {
-      // Non-admins without team share fall back cleanly unless permission diagnostic needed
-      if (isAdminUser(user)) {
-        try {
-          handleFirestoreError(err, OperationType.GET, 'station_config/default');
-        } catch (wrapped: any) {
-          if (onError) onError(wrapped);
-        }
-      } else {
-        onData(null);
+      try {
+        handleFirestoreError(err, OperationType.GET, 'station_config/default');
+      } catch (wrapped: any) {
+        if (onError) onError(wrapped);
       }
     }
   );
 }
 
-// --- Batch helpers for migration ---
+// --- Batch helpers for migration (preserves serverCreatedAt on existing documents) ---
 export async function batchUpsertRecordsToFirestore(
   records: StationRecord[],
-  fallenRecords: FallenCaneRecord[],
-  user: User,
-  authorizedEmails: string[] = []
+  fallenRecords: FallenCaneRecord[]
 ): Promise<{ recordsCount: number; fallenCount: number }> {
   const CHUNK_SIZE = 350;
   let recordsCount = 0;
   let fallenCount = 0;
+
+  const existingRecSnap = await getDocs(collection(db, 'station_records'));
+  const existingRecMap = new Map<string, any>();
+  existingRecSnap.docs.forEach((d) => {
+    existingRecMap.set(d.id, d.data().serverCreatedAt);
+  });
 
   for (let i = 0; i < records.length; i += CHUNK_SIZE) {
     const chunk = records.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(db);
     for (const rec of chunk) {
       const safeId = sanitizeId(rec.id, 'REC');
+      const hasExisting = existingRecMap.has(safeId);
+      const existingCreated = existingRecMap.get(safeId);
       const payload = buildStationRecordPayload(
         { ...rec, id: safeId },
-        user,
-        authorizedEmails,
-        true
+        !hasExisting || !existingCreated,
+        existingCreated
       );
-      batch.set(doc(db, 'station_records', safeId), payload, { merge: true });
+      batch.set(doc(db, 'station_records', safeId), payload);
       recordsCount++;
     }
     try {
@@ -611,18 +442,25 @@ export async function batchUpsertRecordsToFirestore(
     }
   }
 
+  const existingFallenSnap = await getDocs(collection(db, 'fallen_cane_records'));
+  const existingFallenMap = new Map<string, any>();
+  existingFallenSnap.docs.forEach((d) => {
+    existingFallenMap.set(d.id, d.data().serverCreatedAt);
+  });
+
   for (let i = 0; i < fallenRecords.length; i += CHUNK_SIZE) {
     const chunk = fallenRecords.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(db);
     for (const rec of chunk) {
       const safeId = sanitizeId(rec.id, 'FALLEN');
+      const hasExisting = existingFallenMap.has(safeId);
+      const existingCreated = existingFallenMap.get(safeId);
       const payload = buildFallenCanePayload(
         { ...rec, id: safeId },
-        user,
-        authorizedEmails,
-        true
+        !hasExisting || !existingCreated,
+        existingCreated
       );
-      batch.set(doc(db, 'fallen_cane_records', safeId), payload, { merge: true });
+      batch.set(doc(db, 'fallen_cane_records', safeId), payload);
       fallenCount++;
     }
     try {
@@ -641,7 +479,6 @@ export async function getMigrationMeta(): Promise<{
   fallenCaneMigrated: number;
   stationConfigMigrated: boolean;
 } | null> {
-  const path = 'app_meta/migration_v1';
   try {
     const snap = await getDoc(doc(db, 'app_meta', 'migration_v1'));
     if (!snap.exists()) return null;
@@ -658,37 +495,25 @@ export async function getMigrationMeta(): Promise<{
   }
 }
 
-export async function saveMigrationMeta(
-  summary: {
-    recordsMigrated: number;
-    fallenCaneMigrated: number;
-    stationConfigMigrated: boolean;
-    sourceSpreadsheetId: string;
-  },
-  user: User
-): Promise<void> {
+export async function saveMigrationMeta(summary: {
+  recordsMigrated: number;
+  fallenCaneMigrated: number;
+  stationConfigMigrated: boolean;
+  sourceSpreadsheetId: string;
+}): Promise<void> {
   const path = 'app_meta/migration_v1';
   try {
-    await setDoc(doc(db, 'app_meta', 'migration_v1'), {
+    const docRef = doc(db, 'app_meta', 'migration_v1');
+    const payload = {
       migratedAt: Date.now(),
       recordsMigrated: Math.max(0, Math.round(summary.recordsMigrated)),
       fallenCaneMigrated: Math.max(0, Math.round(summary.fallenCaneMigrated)),
       stationConfigMigrated: Boolean(summary.stationConfigMigrated),
       sourceSpreadsheetId: clampStr(summary.sourceSpreadsheetId, 128),
-      ownerUid: user.uid,
-      migratedByEmail: clampStr(user.email || '', 160),
       serverUpdatedAt: serverTimestamp(),
-    });
+    };
+    await setDoc(docRef, payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
-  }
-}
-
-export async function countFirestoreRecords(): Promise<number> {
-  try {
-    const snap = await getDocs(collection(db, 'station_records'));
-    return snap.size;
-  } catch {
-    return 0;
   }
 }
