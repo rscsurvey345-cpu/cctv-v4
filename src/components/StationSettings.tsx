@@ -96,6 +96,7 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
   const [confirmDeleteStationId, setConfirmDeleteStationId] = useState<string | null>(null);
   const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [confirmMigrateOpen, setConfirmMigrateOpen] = useState(false);
   const [showAppsScriptPanel, setShowAppsScriptPanel] = useState(false);
 
   // Bulk Selection for Grouping
@@ -536,27 +537,62 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
             <div className="flex items-center gap-2 text-xs text-slate-600">
               <Cloud className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>
-                ซิงค์ข้อมูลสถานี กลุ่ม และรายงานทั้งหมดแบบเรียลไทม์ผ่าน Google Firebase Firestore
-                {lastRefreshed ? ` (อัปเดตล่าสุด ${lastRefreshed})` : ''}
+                บันทึกและซิงค์รายการสถานีผ่าน Google Firebase Firestore แบบประหยัดโควต้า (แคชในเครื่องอัตโนมัติ)
+                {lastRefreshed ? ` • อัปเดตล่าสุด ${lastRefreshed}` : ''}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {onMigrateFromSheet && (
+              {onPullFromCloud && (
                 <button
                   type="button"
-                  onClick={onMigrateFromSheet}
-                  disabled={isMigrating}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  onClick={onPullFromCloud}
+                  disabled={isRefreshing}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                 >
-                  <Database className={`w-3.5 h-3.5 text-amber-600 ${isMigrating ? 'animate-pulse' : ''}`} />
-                  <span>
-                    {isMigrating
-                      ? 'กำลังย้ายข้อมูล...'
-                      : migrationStatus
-                      ? 'นำเข้าข้อมูลจาก Google Sheet ซ้ำ'
-                      : 'ย้ายข้อมูลจาก Google Sheet เข้า Firebase'}
-                  </span>
+                  <RefreshCw className={`w-3.5 h-3.5 text-emerald-600 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  <span>{isRefreshing ? 'กำลังดึง...' : 'ดึงรายชื่อสถานีล่าสุด'}</span>
                 </button>
+              )}
+              {onMigrateFromSheet && (
+                confirmMigrateOpen ? (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-amber-400 bg-amber-50 text-xs">
+                    <span className="text-amber-900 font-medium">ใช้โควต้าอ่านสูง ยืนยัน?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmMigrateOpen(false);
+                        onMigrateFromSheet();
+                      }}
+                      disabled={isMigrating}
+                      className="px-2 py-0.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                    >
+                      ยืนยัน
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmMigrateOpen(false)}
+                      className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-slate-600 cursor-pointer"
+                    >
+                      ยกเลิก
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmMigrateOpen(true)}
+                    disabled={isMigrating}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <Database className={`w-3.5 h-3.5 text-amber-600 ${isMigrating ? 'animate-pulse' : ''}`} />
+                    <span>
+                      {isMigrating
+                        ? 'กำลังย้ายข้อมูล...'
+                        : migrationStatus
+                        ? 'นำเข้าจาก Sheet ซ้ำ'
+                        : 'ย้ายข้อมูลจาก Sheet เข้า Firebase'}
+                    </span>
+                  </button>
+                )
               )}
               {onPushToCloud && (
                 <button

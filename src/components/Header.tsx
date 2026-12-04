@@ -14,21 +14,21 @@ import {
 interface HeaderProps {
   currentTab: ViewTab;
   onTabChange: (tab: ViewTab) => void;
-  fallenCaneCount?: number;
   stationCount?: number;
   onRefreshFromGoogle?: () => void;
   isRefreshing?: boolean;
   lastRefreshed?: string;
+  quotaExceeded?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   currentTab,
   onTabChange,
-  fallenCaneCount = 0,
   stationCount = 43,
   onRefreshFromGoogle,
   isRefreshing = false,
   lastRefreshed = '',
+  quotaExceeded = false,
 }) => {
   return (
     <header className="bg-white border-b border-emerald-100 shadow-xs sticky top-0 z-30">
@@ -49,11 +49,11 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 onClick={onRefreshFromGoogle}
                 disabled={isRefreshing}
-                title="ซิงค์ข้อมูลล่าสุดจาก Firebase Firestore"
-                className="flex items-center gap-1.5 bg-emerald-700/80 hover:bg-emerald-600 text-emerald-100 hover:text-white px-2.5 py-0.5 rounded-full transition-colors font-medium border border-emerald-600/60 cursor-pointer text-xs"
+                title="ดึงข้อมูลล่าสุดของหน้าปัจจุบันจาก Firebase"
+                className="flex items-center gap-1.5 bg-emerald-700/80 hover:bg-emerald-600 text-emerald-100 hover:text-white px-2.5 py-0.5 rounded-full transition-colors font-medium border border-emerald-600/60 cursor-pointer text-xs disabled:opacity-60"
               >
                 <RefreshCw className={`w-3 h-3 text-emerald-300 ${isRefreshing ? 'animate-spin' : ''}`} />
-                <span>{isRefreshing ? 'กำลังซิงค์...' : 'Firebase Realtime'}</span>
+                <span>{isRefreshing ? 'กำลังโหลด...' : 'รีเฟรชหน้านี้'}</span>
                 {lastRefreshed && (
                   <span className="hidden md:inline text-[10px] text-emerald-300 ml-0.5">
                     ({lastRefreshed})
@@ -62,9 +62,19 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            <div className="flex items-center gap-1.5 bg-emerald-900/60 px-2.5 py-0.5 rounded-full border border-emerald-700/50">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>เชื่อมต่อฐานข้อมูลโดยตรง</span>
+            <div
+              className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border ${
+                quotaExceeded
+                  ? 'bg-amber-600/90 border-amber-400 text-amber-50'
+                  : 'bg-emerald-900/60 border-emerald-700/50'
+              }`}
+            >
+              {quotaExceeded ? (
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              )}
+              <span>{quotaExceeded ? 'โควต้าอ่านวันนี้เต็ม (ใช้แคช)' : 'โหมดประหยัดข้อมูล'}</span>
             </div>
           </div>
         </div>
@@ -121,17 +131,6 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <AlertTriangle className={`w-4 h-4 ${currentTab === 'fallen-cane' ? 'text-white' : 'text-amber-500'}`} />
               <span>รายงานอ้อยตกหล่น</span>
-              {fallenCaneCount > 0 && (
-                <span
-                  className={`text-xs px-1.5 py-0.2 rounded-full font-semibold ${
-                    currentTab === 'fallen-cane'
-                      ? 'bg-amber-700 text-amber-100'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {fallenCaneCount}
-                </span>
-              )}
             </button>
 
             <button

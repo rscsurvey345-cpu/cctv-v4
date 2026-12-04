@@ -50,6 +50,7 @@ import {
   ExternalLink,
   AlertOctagon,
   Trash2,
+  RefreshCw,
 } from 'lucide-react';
 import { PhotoModal } from './PhotoModal';
 import {
@@ -64,7 +65,12 @@ interface DashboardProps {
   stationGroups: StationGroup[];
   fallenCaneRecords?: FallenCaneRecord[];
   onDeleteFallenCane?: (id: string) => void;
-  onRequestScope?: (scope: { dateStr?: string; loadAll?: boolean }) => void;
+  onRequestScope?: (scope: { dateStr?: string; monthPrefix?: string; loadAll?: boolean }) => void;
+  onRequestFallenScope?: (scope: { dateStr?: string; loadAll?: boolean }) => void;
+  isLoadingRecords?: boolean;
+  isLoadingFallen?: boolean;
+  hasLoadedAllRecords?: boolean;
+  onLoadAllRecords?: () => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -74,6 +80,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
   fallenCaneRecords = [],
   onDeleteFallenCane,
   onRequestScope,
+  onRequestFallenScope,
+  isLoadingRecords = false,
+  isLoadingFallen = false,
+  hasLoadedAllRecords = false,
+  onLoadAllRecords,
 }) => {
   const today = getCurrentThaiDate();
 
@@ -102,16 +113,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [selectedDate, setSelectedDate] = useState<string>(today.dateStr);
   const [selectedHourSlot, setSelectedHourSlot] = useState<string>(getCurrentTimeSlot());
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth());
+  const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
   const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('all');
+
+  const selectedMonthPrefix = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
 
   useEffect(() => {
     if (!onRequestScope) return;
-    if (period === 'monthly' || period === 'all') {
-      onRequestScope({ loadAll: true });
+    if (period === 'all') {
+      if (hasLoadedAllRecords) {
+        onRequestScope({ loadAll: true });
+      }
+    } else if (period === 'monthly') {
+      onRequestScope({ monthPrefix: selectedMonthPrefix });
     } else {
       onRequestScope({ dateStr: selectedDate });
     }
-  }, [period, selectedDate, onRequestScope]);
+  }, [period, selectedDate, selectedMonthPrefix, hasLoadedAllRecords, onRequestScope]);
 
   // Photo modal state for fallen cane or station images
   const [activePhotoModal, setActivePhotoModal] = useState<{
@@ -121,9 +139,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
     timeSlot?: string;
   } | null>(null);
 
-  // Calendar filter for Fallen Sugarcane (default to today's date so saved records appear by current date or calendar selection)
+  // Calendar filter for Fallen Sugarcane (default to today's date to save daily read quota)
   const [fallenFilterDate, setFallenFilterDate] = useState<string>(today.dateStr);
   const [brokenFallenDriveIds, setBrokenFallenDriveIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!onRequestFallenScope) return;
+    if (fallenFilterDate === 'all') {
+      onRequestFallenScope({ loadAll: true });
+    } else {
+      onRequestFallenScope({ dateStr: fallenFilterDate });
+    }
+  }, [fallenFilterDate, onRequestFallenScope]);
 
   const verifiedFallenCaneRecords = useMemo(() => {
     return fallenCaneRecords.filter(
@@ -146,10 +173,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       return records;
     }
     if (period === 'monthly') {
-      return records.filter((r) => {
-        const [, m] = r.dateStr.split('-');
-        return parseInt(m, 10) - 1 === selectedMonth;
-      });
+      return records.filter((r) => r.dateStr.startsWith(selectedMonthPrefix));
     }
     if (period === 'daily') {
       return records.filter((r) => r.dateStr === selectedDate);
@@ -162,7 +186,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       );
     }
     return records;
-  }, [records, period, selectedDate, selectedHourSlot, selectedMonth]);
+  }, [records, period, selectedDate, selectedHourSlot, selectedMonthPrefix]);
 
   // Apply group filter if selected
   const filteredRecords = useMemo(() => {
@@ -437,9 +461,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
           )}
 
-          {/* Monthly: Month selection */}
+          {/* Monthly: Month & Year selection (single-month range query to save quota) */}
           {period === 'monthly' && (
-            <div className="flex items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
+            <div className="flex flex-wrap items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
               <Calendar className="w-4 h-4 text-emerald-600" />
               <span className="text-slate-600">เลือกเดือน:</span>
               <select
@@ -449,17 +473,47 @@ export const Dashboard: React.FC<DashboardProps> = ({
               >
                 {THAI_MONTHS.map((m, idx) => (
                   <option key={m} value={idx}>
-                    เดือน {m} (พ.ศ. 2569)
+                    เดือน {m}
                   </option>
                 ))}
+              </select>
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(parseInt(e.target.value, 10))}
+                className="bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs text-slate-800 outline-hidden font-medium"
+              >
+                <option value={2026}>พ.ศ. 2569</option>
+                <option value={2027}>พ.ศ. 2570</option>
               </select>
             </div>
           )}
 
           {period === 'all' && (
-            <div className="text-xs text-emerald-800 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 font-medium">
-              แสดงข้อมูลสถิติรวมของทุกสถานี (ทั้งหมด {sortedStations.length} สถานี) ตลอดฤดูการผลิต 2569/70
+            <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-900 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 font-medium">
+              <span>
+                {hasLoadedAllRecords
+                  ? `แสดงข้อมูลสถิติรวมทุกสถานี (${sortedStations.length} สถานี) ตลอดฤดูหีบ 2569/70`
+                  : 'เพื่อประหยัดโควต้าฟรี ระบบยังไม่โหลดข้อมูลทั้งฤดูโดยอัตโนมัติ'}
+              </span>
+              {!hasLoadedAllRecords && onLoadAllRecords && (
+                <button
+                  type="button"
+                  onClick={onLoadAllRecords}
+                  disabled={isLoadingRecords}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isLoadingRecords ? 'animate-spin' : ''}`} />
+                  <span>{isLoadingRecords ? 'กำลังโหลด...' : 'กดโหลดข้อมูลทั้งฤดู'}</span>
+                </button>
+              )}
             </div>
+          )}
+
+          {isLoadingRecords && (
+            <span className="inline-flex items-center gap-1.5 text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-xl font-medium">
+              <RefreshCw className="w-3 h-3 animate-spin" />
+              กำลังโหลดข้อมูล...
+            </span>
           )}
 
           {/* Optional Group Filter when groups are configured */}
@@ -878,7 +932,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <input
                 type="date"
                 value={fallenFilterDate === 'all' ? '' : fallenFilterDate}
-                onChange={(e) => setFallenFilterDate(e.target.value || 'all')}
+                onChange={(e) => setFallenFilterDate(e.target.value || today.dateStr)}
                 className="bg-white border border-amber-300 rounded-lg px-2 py-1 text-xs text-slate-800 outline-hidden font-medium"
               />
               {fallenFilterDate !== today.dateStr && (
@@ -895,13 +949,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   type="button"
                   onClick={() => setFallenFilterDate('all')}
                   className="text-amber-800 hover:text-amber-950 underline font-semibold text-[11px] cursor-pointer ml-1"
+                  title="โหลดรายงานทุกวัน (ใช้โควต้าอ่านข้อมูลมากขึ้น)"
                 >
-                  แสดงทั้งหมด
+                  โหลดทั้งหมด
                 </button>
               )}
             </div>
 
-            <div className="bg-amber-100/80 text-amber-900 text-xs px-3 py-1.5 rounded-xl font-bold">
+            <div className="bg-amber-100/80 text-amber-900 text-xs px-3 py-1.5 rounded-xl font-bold inline-flex items-center gap-1.5">
+              {isLoadingFallen && <RefreshCw className="w-3 h-3 animate-spin" />}
               รวม {filteredFallenCaneRecords.length} รายการ
             </div>
           </div>

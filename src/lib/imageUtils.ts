@@ -1,16 +1,19 @@
 /**
  * Utility to compress images on the client side before saving to Firestore.
- * Resizes large camera photos to a crisp web-optimized resolution (max 960px, JPEG ~70% quality)
- * and adaptively caps data URL length under 185KB so two photos fit comfortably in Firestore (< 1MB limit)
- * and load/save almost instantaneously on mobile and desktop.
+ * Uses compact web-optimized sizing (max 640px, JPEG ~55% quality, target <= 45KB)
+ * to minimize Firestore Enterprise 4KB read-unit consumption (~75% fewer read units per photo)
+ * while keeping scale, crane, and fallen-cane photos crisp and legible on mobile and desktop.
  */
 export function compressImageFile(
   file: File,
-  maxWidth = 960,
-  maxHeight = 960,
-  quality = 0.7
+  maxWidth = 640,
+  maxHeight = 640,
+  quality = 0.55
 ): Promise<{ url: string; name: string }> {
   return new Promise((resolve) => {
+    const HARD_CAP_LENGTH = 58000;
+    const TARGET_LENGTH = 45000;
+
     if (!file.type.startsWith('image/')) {
       const reader = new FileReader();
       reader.onerror = () => resolve({ url: '', name: file.name });
@@ -18,6 +21,35 @@ export function compressImageFile(
       reader.readAsDataURL(file);
       return;
     }
+
+    const renderResized = (
+      source: HTMLImageElement | HTMLCanvasElement,
+      srcW: number,
+      srcH: number,
+      maxDim: number,
+      jpegQuality: number
+    ): string => {
+      let width = srcW;
+      let height = srcH;
+      if (width > maxDim || height > maxDim) {
+        if (width > height) {
+          height = Math.max(1, Math.round((height * maxDim) / width));
+          width = maxDim;
+        } else {
+          width = Math.max(1, Math.round((width * maxDim) / height));
+          height = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(source, 0, 0, width, height);
+      return canvas.toDataURL('image/jpeg', jpegQuality);
+    };
 
     const reader = new FileReader();
     reader.onerror = () => {
@@ -27,70 +59,30 @@ export function compressImageFile(
       const dataUrl = e.target?.result as string;
       const img = new Image();
       img.onerror = () => {
-        resolve({ url: dataUrl.length <= 240000 ? dataUrl : '', name: file.name });
+        resolve({ url: dataUrl.length <= HARD_CAP_LENGTH ? dataUrl : '', name: file.name });
       };
       img.onload = () => {
-        let { width, height } = img;
+        const baseMaxDim = Math.max(maxWidth, maxHeight);
+        let compressed = renderResized(img, img.width, img.height, baseMaxDim, quality);
 
-        if (width > maxWidth || height > maxHeight) {
-          if (width > height) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          } else {
-            width = Math.round((width * maxHeight) / height);
-            height = maxHeight;
-          }
-        }
-
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve({ url: dataUrl.length <= 240000 ? dataUrl : '', name: file.name });
+        if (!compressed) {
+          resolve({ url: dataUrl.length <= HARD_CAP_LENGTH ? dataUrl : '', name: file.name });
           return;
         }
 
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-
-        const MAX_DATA_URL_LENGTH = 185000;
-        let compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-
-        if (compressedDataUrl.length > MAX_DATA_URL_LENGTH) {
-          compressedDataUrl = canvas.toDataURL('image/jpeg', 0.56);
+        if (compressed.length > TARGET_LENGTH) {
+          compressed = renderResized(img, img.width, img.height, Math.min(baseMaxDim, 560), 0.48);
         }
 
-        if (compressedDataUrl.length > MAX_DATA_URL_LENGTH && (width > 720 || height > 720)) {
-          const scale = 720 / Math.max(width, height);
-          const smallCanvas = document.createElement('canvas');
-          smallCanvas.width = Math.round(width * scale);
-          smallCanvas.height = Math.round(height * scale);
-          const smallCtx = smallCanvas.getContext('2d');
-          if (smallCtx) {
-            smallCtx.fillStyle = '#FFFFFF';
-            smallCtx.fillRect(0, 0, smallCanvas.width, smallCanvas.height);
-            smallCtx.drawImage(canvas, 0, 0, smallCanvas.width, smallCanvas.height);
-            compressedDataUrl = smallCanvas.toDataURL('image/jpeg', 0.52);
-          }
+        if (compressed.length > TARGET_LENGTH) {
+          compressed = renderResized(img, img.width, img.height, 480, 0.42);
         }
 
-        if (compressedDataUrl.length > 240000) {
-          const scale = 560 / Math.max(width, height);
-          const tinyCanvas = document.createElement('canvas');
-          tinyCanvas.width = Math.max(1, Math.round(width * scale));
-          tinyCanvas.height = Math.max(1, Math.round(height * scale));
-          const tinyCtx = tinyCanvas.getContext('2d');
-          if (tinyCtx) {
-            tinyCtx.fillStyle = '#FFFFFF';
-            tinyCtx.fillRect(0, 0, tinyCanvas.width, tinyCanvas.height);
-            tinyCtx.drawImage(canvas, 0, 0, tinyCanvas.width, tinyCanvas.height);
-            compressedDataUrl = tinyCanvas.toDataURL('image/jpeg', 0.48);
-          }
+        if (compressed.length > HARD_CAP_LENGTH) {
+          compressed = renderResized(img, img.width, img.height, 400, 0.36);
         }
 
-        resolve({ url: compressedDataUrl, name: file.name });
+        resolve({ url: compressed, name: file.name });
       };
       img.src = dataUrl;
     };

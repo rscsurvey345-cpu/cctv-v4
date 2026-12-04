@@ -17,17 +17,32 @@ export class ErrorBoundary extends React.Component<
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     let friendly = error.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อระบบฐานข้อมูล';
+    const isQuota = (msg: string) => {
+      const lower = msg.toLowerCase();
+      return (
+        lower.includes('quota') ||
+        lower.includes('resource-exhausted') ||
+        lower.includes('free daily read units')
+      );
+    };
     try {
       const parsed = JSON.parse(error.message);
       if (parsed && parsed.error) {
-        if (String(parsed.error).includes('Missing or insufficient permissions')) {
+        const errStr = String(parsed.error);
+        if (isQuota(errStr)) {
+          friendly =
+            'โควต้าอ่านข้อมูลฟรีประจำวันของ Google Firebase เต็มชั่วคราว ระบบจะรีเซ็ตใหม่อัตโนมัติในวันถัดไป กรุณากดโหลดหน้าใหม่เพื่อใช้งานข้อมูลที่เก็บไว้ในเครื่อง';
+        } else if (errStr.includes('Missing or insufficient permissions')) {
           friendly = `ไม่สามารถเข้าถึงข้อมูล (${parsed.operationType || 'read'}: ${parsed.path || 'Firestore'}) ได้ กรุณาตรวจสอบกฎความปลอดภัย (Firestore Rules) ของโปรเจกต์ Firebase`;
         } else {
-          friendly = parsed.error;
+          friendly = errStr;
         }
       }
     } catch {
-      // plain error message
+      if (isQuota(friendly)) {
+        friendly =
+          'โควต้าอ่านข้อมูลฟรีประจำวันของ Google Firebase เต็มชั่วคราว ระบบจะรีเซ็ตใหม่อัตโนมัติในวันถัดไป กรุณากดโหลดหน้าใหม่เพื่อใช้งานข้อมูลที่เก็บไว้ในเครื่อง';
+      }
     }
     return { hasError: true, message: friendly };
   }

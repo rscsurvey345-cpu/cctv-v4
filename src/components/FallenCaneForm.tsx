@@ -18,6 +18,7 @@ import {
   AlertTriangle,
   FolderTree,
   CheckCircle2,
+  RefreshCw,
 } from 'lucide-react';
 import { PhotoModal } from './PhotoModal';
 import { compressImageFile } from '../lib/imageUtils';
@@ -34,6 +35,8 @@ interface FallenCaneFormProps {
   onDeleteFallenCane?: (id: string) => void;
   fallenCaneRecords?: FallenCaneRecord[];
   isSyncing: boolean;
+  isLoadingHistory?: boolean;
+  onRequestScope?: (scope: { dateStr?: string; loadAll?: boolean }) => void;
   userEmail?: string | null;
 }
 
@@ -44,6 +47,8 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
   onDeleteFallenCane,
   fallenCaneRecords = [],
   isSyncing,
+  isLoadingHistory = false,
+  onRequestScope,
   userEmail,
 }) => {
   const initialDate = getCurrentThaiDate();
@@ -67,7 +72,16 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
     }
   }, [sortedStations, fallenStation]);
   const [fallenDate, setFallenDate] = useState<string>(initialDate.dateStr);
-  const [historyFilterDate, setHistoryFilterDate] = useState<string>('all');
+  const [historyFilterDate, setHistoryFilterDate] = useState<string>(initialDate.dateStr);
+
+  useEffect(() => {
+    if (!onRequestScope) return;
+    if (historyFilterDate === 'all') {
+      onRequestScope({ loadAll: true });
+    } else {
+      onRequestScope({ dateStr: historyFilterDate });
+    }
+  }, [historyFilterDate, onRequestScope]);
   const [fallenImage, setFallenImage] = useState<{
     url: string;
     name: string;
@@ -151,6 +165,11 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
         `บันทึกรายงานอ้อยตกหล่น ${fallenStation} (${formattedFallenThaiDate}) สำเร็จ`
       );
       setTimeout(() => setSuccessMsg(null), 5000);
+
+      // Keep history aligned with saved date so the newly added item is immediately visible
+      if (historyFilterDate !== 'all' && historyFilterDate !== fallenDate) {
+        setHistoryFilterDate(fallenDate);
+      }
 
       // Reset image and note
       setFallenImage(null);
@@ -484,30 +503,46 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
               <input
                 type="date"
                 value={historyFilterDate === 'all' ? '' : historyFilterDate}
-                onChange={(e) => setHistoryFilterDate(e.target.value || 'all')}
+                onChange={(e) => setHistoryFilterDate(e.target.value || initialDate.dateStr)}
                 className="text-xs text-slate-800 bg-transparent border-0 focus:outline-hidden font-medium cursor-pointer"
-                title="เลือกวันที่เพื่อกรองรูปภาพอ้อยตกหล่น"
+                title="เลือกวันที่เพื่อโหลดรูปภาพอ้อยตกหล่น"
               />
+              {historyFilterDate !== initialDate.dateStr && (
+                <button
+                  type="button"
+                  onClick={() => setHistoryFilterDate(initialDate.dateStr)}
+                  className="text-amber-800 hover:text-amber-950 underline font-semibold text-[11px] cursor-pointer ml-1"
+                >
+                  วันนี้
+                </button>
+              )}
               {historyFilterDate !== 'all' && (
                 <button
                   type="button"
                   onClick={() => setHistoryFilterDate('all')}
                   className="text-amber-800 hover:text-amber-950 underline font-semibold text-[11px] cursor-pointer ml-1"
+                  title="โหลดประวัติทุกวัน (ใช้โควต้าอ่านข้อมูลมากขึ้น)"
                 >
-                  แสดงทั้งหมด
+                  โหลดทั้งหมด
                 </button>
               )}
             </div>
 
-            <span className="text-xs bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-1 rounded-xl font-semibold">
+            <span className="text-xs bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-1 rounded-xl font-semibold inline-flex items-center gap-1">
+              {isLoadingHistory && <RefreshCw className="w-3 h-3 animate-spin" />}
               {historyFilterDate !== 'all'
-                ? `พบ ${filteredHistoryRecords.length} / ${verifiedFallenRecords.length} รายการ`
+                ? `พบ ${filteredHistoryRecords.length} รายการ`
                 : `รวม ${verifiedFallenRecords.length} รายการ`}
             </span>
           </div>
         </div>
 
-        {filteredHistoryRecords.length > 0 ? (
+        {isLoadingHistory && filteredHistoryRecords.length === 0 ? (
+          <div className="text-center py-8 text-amber-700 text-xs flex flex-col items-center gap-2">
+            <RefreshCw className="w-6 h-6 animate-spin text-amber-600" />
+            <p>กำลังโหลดข้อมูลอ้อยตกหล่น...</p>
+          </div>
+        ) : filteredHistoryRecords.length > 0 ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredHistoryRecords.map((item) => {
               const displayImg = getDriveThumbnailUrl(item.imageUrl) || item.imageUrl;
