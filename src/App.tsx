@@ -390,6 +390,17 @@ export default function App() {
     );
   }, []);
 
+  const handleEnsureDateLoaded = useCallback(
+    (dateStr: string) => {
+      if (!dateStr) return;
+      loadDateFromSheet(
+        { dateStr },
+        { includeConfig: false, includeFallen: false, forceRefresh: false }
+      );
+    },
+    [loadDateFromSheet]
+  );
+
   // Manual Refresh ONLY (force-bypasses 5-min cache)
   const handleManualRefresh = async (showToast = true) => {
     setIsRefreshing(true);
@@ -1114,6 +1125,7 @@ export default function App() {
             onExportExcel={handleExportExcel}
             onRequestScope={handleDashboardRequestScope}
             onRequestFallenScope={handleDashboardFallenRequestScope}
+            onEnsureDateLoaded={handleEnsureDateLoaded}
             isLoadingRecords={isLoadingRecords}
             isLoadingFallen={isLoadingFallen}
             hasLoadedAllRecords={hasLoadedAllRecords}

@@ -55,6 +55,7 @@ import {
 } from 'lucide-react';
 import { PhotoModal } from './PhotoModal';
 import { ConfirmModal } from './ConfirmModal';
+import { HourlyStatusChart } from './HourlyStatusChart';
 import {
   getDriveThumbnailUrl,
   getDriveFallbackUrl,
@@ -70,6 +71,7 @@ interface DashboardProps {
   onExportExcel?: (dateStr: string) => void;
   onRequestScope?: (scope: { dateStr?: string; monthPrefix?: string; loadAll?: boolean }) => void;
   onRequestFallenScope?: (scope: { dateStr?: string; loadAll?: boolean }) => void;
+  onEnsureDateLoaded?: (dateStr: string) => void;
   isLoadingRecords?: boolean;
   isLoadingFallen?: boolean;
   hasLoadedAllRecords?: boolean;
@@ -85,6 +87,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onExportExcel,
   onRequestScope,
   onRequestFallenScope,
+  onEnsureDateLoaded,
   isLoadingRecords = false,
   isLoadingFallen = false,
   hasLoadedAllRecords = false,
@@ -119,8 +122,28 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth());
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
   const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('all');
+  const [hourlyChartDate, setHourlyChartDate] = useState<string>(today.dateStr);
 
   const selectedMonthPrefix = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
+
+  // Sync hourly chart date when top daily/hourly date changes
+  useEffect(() => {
+    setHourlyChartDate(selectedDate);
+  }, [selectedDate]);
+
+  const handleHourlyChartDateChange = (nextDate: string) => {
+    if (!nextDate) return;
+    setHourlyChartDate(nextDate);
+    if (period === 'daily' || period === 'hourly') {
+      setSelectedDate(nextDate);
+      return;
+    }
+    const alreadyCoveredByMonth =
+      period === 'monthly' && nextDate.startsWith(selectedMonthPrefix);
+    if (!hasLoadedAllRecords && !alreadyCoveredByMonth) {
+      onEnsureDateLoaded?.(nextDate);
+    }
+  };
 
   useEffect(() => {
     if (!onRequestScope) return;
@@ -206,6 +229,27 @@ export const Dashboard: React.FC<DashboardProps> = ({
       return info?.groupId === selectedGroupFilter;
     });
   }, [periodRecords, selectedGroupFilter, sortedGroups.length, stationGroupMap]);
+
+  // Group-filtered records across loaded dates (HourlyStatusChart strictly filters to hourlyChartDate)
+  const hourlyChartRecords = useMemo(() => {
+    const dayOnly = records.filter((r) => r.dateStr === hourlyChartDate);
+    if (selectedGroupFilter === 'all' || sortedGroups.length === 0) {
+      return dayOnly;
+    }
+    return dayOnly.filter((r) => {
+      const info = stationGroupMap.get(r.stationName);
+      if (selectedGroupFilter === 'ungrouped') {
+        return !info?.groupId;
+      }
+      return info?.groupId === selectedGroupFilter;
+    });
+  }, [records, hourlyChartDate, selectedGroupFilter, sortedGroups.length, stationGroupMap]);
+
+  const activeGroupLabel = useMemo(() => {
+    if (selectedGroupFilter === 'all' || sortedGroups.length === 0) return undefined;
+    if (selectedGroupFilter === 'ungrouped') return 'ยังไม่จัดกลุ่ม';
+    return sortedGroups.find((g) => g.id === selectedGroupFilter)?.name;
+  }, [selectedGroupFilter, sortedGroups]);
 
   // Group breakdown stats (when groups are configured)
   const groupStats = useMemo(() => {
@@ -617,6 +661,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <p className="text-[11px] text-slate-400 mt-0.5">รูปตาชั่งและรูปเครน</p>
         </div>
       </div>
+
+      {/* Dedicated Full-Width Hourly Status Chart (00:00 - 01:00 to 23:00 - 00:00, pastel colors) */}
+      <HourlyStatusChart
+        records={hourlyChartRecords}
+        selectedDate={hourlyChartDate}
+        onChangeDate={handleHourlyChartDateChange}
+        isLoading={isLoadingRecords}
+        groupLabel={activeGroupLabel}
+      />
 
       {/* Main Charts: 1. Donut/Pie Chart & 2. Line Comparison Chart */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
