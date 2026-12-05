@@ -67,6 +67,7 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
   const [craneImageUrl, setCraneImageUrl] = useState(record.craneImageUrl);
   const [craneImageName, setCraneImageName] = useState(record.craneImageName);
 
+  const [validationError, setValidationError] = useState<string | null>(null);
   const scaleInputRef = useRef<HTMLInputElement>(null);
   const craneInputRef = useRef<HTMLInputElement>(null);
 
@@ -112,9 +113,10 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (statuses.length === 0) {
-      alert('กรุณาเลือกสถานะอย่างน้อย 1 รายการ');
+      setValidationError('กรุณาเลือกสถานะอย่างน้อย 1 รายการ');
       return;
     }
+    setValidationError(null);
 
     const thaiFormatted = toThaiDateFormatted(dateStr);
     const [y] = dateStr.split('-');
@@ -424,6 +426,12 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
               />
             </div>
           </div>
+
+          {validationError && (
+            <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+              {validationError}
+            </div>
+          )}
 
           {/* Footer Buttons */}
           <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-3">

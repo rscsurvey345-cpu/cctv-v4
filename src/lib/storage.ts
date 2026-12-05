@@ -140,6 +140,32 @@ export function saveRecords(records: StationRecord[]): void {
   }
 }
 
+export function clearRecordsForDateFromStorage(dateStr: string): void {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (!saved) return;
+    const parsed = JSON.parse(saved);
+    if (!Array.isArray(parsed)) return;
+    const remaining = parsed.filter((r: StationRecord) => r.dateStr !== dateStr);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(remaining));
+  } catch (e) {
+    console.warn('Failed to clear date records from localStorage', e);
+  }
+}
+
+export function clearFallenForDateFromStorage(dateStr: string): void {
+  try {
+    const saved = localStorage.getItem(FALLEN_CANE_STORAGE_KEY);
+    if (!saved) return;
+    const parsed = JSON.parse(saved);
+    if (!Array.isArray(parsed)) return;
+    const remaining = parsed.filter((r: FallenCaneRecord) => r.dateStr !== dateStr);
+    localStorage.setItem(FALLEN_CANE_STORAGE_KEY, JSON.stringify(remaining));
+  } catch (e) {
+    console.warn('Failed to clear date fallen cane from localStorage', e);
+  }
+}
+
 export function getInitialFallenCaneRecords(): FallenCaneRecord[] {
   return [];
 }
@@ -188,25 +214,57 @@ export function saveFallenCaneRecords(records: FallenCaneRecord[]): void {
 }
 
 export const DEFAULT_SCRIPT_WEBHOOK_URL =
-  'https://script.google.com/macros/s/AKfycbw3DZfi1LXb6JtgeUdsbY3CDemFJLfD5TlLpSj_bueNmxxyHF0XXiY9EDNUlt2getQMTg/exec';
+  'https://script.google.com/macros/s/AKfycbxqipfqxlH4TJGzonjjvmYM_ykdoP4aLDOfPl6Ukk9lgzPOEPKWCwzJ4cbZJsY6HJdPmA/exec';
+
+export const CURRENT_SYNC_CONFIG_VERSION = 2;
+
+export function extractSpreadsheetId(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return TARGET_SPREADSHEET_ID;
+  const trimmed = raw.trim();
+  if (!trimmed) return TARGET_SPREADSHEET_ID;
+  const urlMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (urlMatch && urlMatch[1]) return urlMatch[1];
+  return trimmed;
+}
+
+function isKnownLegacyWebhookUrl(url: string): boolean {
+  return (
+    url.includes('AKfycbxZm2IDpZvX') ||
+    url.includes('AKfycbziEQRUmWsvMM6Ee') ||
+    url.includes('AKfycbxL9Lrb9MnoEMVXy6YjOW0Uf') ||
+    url.includes('AKfycbw3DZfi1LXb6')
+  );
+}
+
+function isValidAppsScriptExecUrl(url: string): boolean {
+  const trimmed = url.trim();
+  return /^https:\/\/script\.google\.com\/macros\/(u\/\d+\/)?s\/[a-zA-Z0-9_-]+\/exec(\?.*)?$/i.test(
+    trimmed
+  );
+}
 
 export function loadSyncConfig(): GoogleSyncConfig {
   try {
     const saved = localStorage.getItem(SYNC_CONFIG_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
-      // Ensure the permanent webhook URL and target spreadsheet are set (and migrate from old urls if needed)
+      const savedVersion = typeof parsed.configVersion === 'number' ? parsed.configVersion : 0;
+      const rawUrl = typeof parsed.scriptWebhookUrl === 'string' ? parsed.scriptWebhookUrl.trim() : '';
+
+      // Auto-migrate any pre-v2 cached config or known legacy/invalid URL to the active v2.0 deployment
       if (
-        !parsed.scriptWebhookUrl ||
-        typeof parsed.scriptWebhookUrl !== 'string' ||
-        !parsed.scriptWebhookUrl.trim() ||
-        parsed.scriptWebhookUrl.includes('AKfycbxZm2IDpZvX') ||
-        parsed.scriptWebhookUrl.includes('AKfycbziEQRUmWsvMM6Ee') ||
-        parsed.scriptWebhookUrl.includes('AKfycbxL9Lrb9MnoEMVXy6YjOW0Uf')
+        savedVersion < CURRENT_SYNC_CONFIG_VERSION ||
+        !rawUrl ||
+        isKnownLegacyWebhookUrl(rawUrl) ||
+        !isValidAppsScriptExecUrl(rawUrl)
       ) {
         parsed.scriptWebhookUrl = DEFAULT_SCRIPT_WEBHOOK_URL;
+      } else {
+        parsed.scriptWebhookUrl = rawUrl;
       }
-      parsed.spreadsheetId = TARGET_SPREADSHEET_ID;
+
+      parsed.spreadsheetId = extractSpreadsheetId(parsed.spreadsheetId);
+      parsed.configVersion = CURRENT_SYNC_CONFIG_VERSION;
       saveSyncConfig(parsed);
       return parsed;
     }
@@ -219,6 +277,7 @@ export function loadSyncConfig(): GoogleSyncConfig {
     scriptWebhookUrl: DEFAULT_SCRIPT_WEBHOOK_URL,
     spreadsheetName: 'รายงานสถานการณ์สถานีขนถ่ายอ้อย โรงงานน้ำตาลราชสีมา 2569/70',
     driveFolderName: 'สถานีขนถ่ายอ้อย_โรงงานน้ำตาลราชสีมา_2569-70',
+    configVersion: CURRENT_SYNC_CONFIG_VERSION,
   };
   saveSyncConfig(initialConfig);
   return initialConfig;
@@ -226,12 +285,15 @@ export function loadSyncConfig(): GoogleSyncConfig {
 
 export function saveSyncConfig(config: GoogleSyncConfig): void {
   try {
+    const rawUrl =
+      config.scriptWebhookUrl && config.scriptWebhookUrl.trim()
+        ? config.scriptWebhookUrl.trim()
+        : DEFAULT_SCRIPT_WEBHOOK_URL;
     const safeConfig: GoogleSyncConfig = {
       ...config,
-      spreadsheetId: TARGET_SPREADSHEET_ID,
-      scriptWebhookUrl: (config.scriptWebhookUrl && config.scriptWebhookUrl.trim())
-        ? config.scriptWebhookUrl.trim()
-        : DEFAULT_SCRIPT_WEBHOOK_URL,
+      spreadsheetId: extractSpreadsheetId(config.spreadsheetId),
+      scriptWebhookUrl: rawUrl,
+      configVersion: CURRENT_SYNC_CONFIG_VERSION,
     };
     localStorage.setItem(SYNC_CONFIG_KEY, JSON.stringify(safeConfig));
   } catch (e) {
@@ -246,6 +308,7 @@ export function resetSyncConfigToPermanentDefault(): GoogleSyncConfig {
     scriptWebhookUrl: DEFAULT_SCRIPT_WEBHOOK_URL,
     spreadsheetName: 'รายงานสถานการณ์สถานีขนถ่ายอ้อย โรงงานน้ำตาลราชสีมา 2569/70',
     driveFolderName: 'สถานีขนถ่ายอ้อย_โรงงานน้ำตาลราชสีมา_2569-70',
+    configVersion: CURRENT_SYNC_CONFIG_VERSION,
   };
   saveSyncConfig(defaultConfig);
   return defaultConfig;

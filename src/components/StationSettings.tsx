@@ -20,7 +20,6 @@ import {
   RefreshCw,
   Code2,
   Cloud,
-  Database,
 } from 'lucide-react';
 import { AppsScriptView } from './AppsScriptView';
 
@@ -37,13 +36,6 @@ interface StationSettingsProps {
   onSaveSyncConfig?: (cfg: GoogleSyncConfig) => void;
   onPushToCloud?: () => void;
   onPullFromCloud?: () => void;
-  onMigrateFromSheet?: () => void;
-  isMigrating?: boolean;
-  migrationStatus?: {
-    migratedAt: number;
-    recordsMigrated: number;
-    fallenCaneMigrated: number;
-  } | null;
   isSyncing?: boolean;
   isRefreshing?: boolean;
   lastRefreshed?: string;
@@ -58,9 +50,6 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
   onSaveSyncConfig,
   onPushToCloud,
   onPullFromCloud,
-  onMigrateFromSheet,
-  isMigrating = false,
-  migrationStatus = null,
   isSyncing = false,
   isRefreshing = false,
   lastRefreshed = '',
@@ -96,7 +85,6 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
   const [confirmDeleteStationId, setConfirmDeleteStationId] = useState<string | null>(null);
   const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
-  const [confirmMigrateOpen, setConfirmMigrateOpen] = useState(false);
   const [showAppsScriptPanel, setShowAppsScriptPanel] = useState(false);
 
   // Bulk Selection for Grouping
@@ -531,13 +519,13 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
           </div>
         </div>
 
-        {/* Cross-device Firebase Sync & Migration Bar */}
+        {/* Cross-device Google Sheets Sync Bar */}
         <div className="mt-4 pt-4 border-t border-slate-100 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs text-slate-600">
               <Cloud className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>
-                บันทึกและซิงค์รายการสถานีผ่าน Google Firebase Firestore แบบประหยัดโควต้า (แคชในเครื่องอัตโนมัติ)
+                บันทึกและซิงค์รายการสถานีผ่าน Google Sheets (Apps Script) อัตโนมัติเมื่อแก้ไข
                 {lastRefreshed ? ` • อัปเดตล่าสุด ${lastRefreshed}` : ''}
               </span>
             </div>
@@ -553,47 +541,6 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
                   <span>{isRefreshing ? 'กำลังดึง...' : 'ดึงรายชื่อสถานีล่าสุด'}</span>
                 </button>
               )}
-              {onMigrateFromSheet && (
-                confirmMigrateOpen ? (
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-amber-400 bg-amber-50 text-xs">
-                    <span className="text-amber-900 font-medium">ใช้โควต้าอ่านสูง ยืนยัน?</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmMigrateOpen(false);
-                        onMigrateFromSheet();
-                      }}
-                      disabled={isMigrating}
-                      className="px-2 py-0.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
-                    >
-                      ยืนยัน
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmMigrateOpen(false)}
-                      className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-slate-600 cursor-pointer"
-                    >
-                      ยกเลิก
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmMigrateOpen(true)}
-                    disabled={isMigrating}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    <Database className={`w-3.5 h-3.5 text-amber-600 ${isMigrating ? 'animate-pulse' : ''}`} />
-                    <span>
-                      {isMigrating
-                        ? 'กำลังย้ายข้อมูล...'
-                        : migrationStatus
-                        ? 'นำเข้าจาก Sheet ซ้ำ'
-                        : 'ย้ายข้อมูลจาก Sheet เข้า Firebase'}
-                    </span>
-                  </button>
-                )
-              )}
               {onPushToCloud && (
                 <button
                   type="button"
@@ -602,7 +549,7 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                 >
                   <Cloud className="w-3.5 h-3.5" />
-                  <span>{isSyncing ? 'กำลังบันทึก...' : 'ซิงค์ขึ้น Firebase ทุกเครื่อง'}</span>
+                  <span>{isSyncing ? 'กำลังบันทึก...' : 'ซิงค์ขึ้น Google Sheets'}</span>
                 </button>
               )}
               {syncConfig && onSaveSyncConfig && (
@@ -616,28 +563,15 @@ export const StationSettings: React.FC<StationSettingsProps> = ({
                   }`}
                 >
                   <Code2 className="w-3.5 h-3.5" />
-                  <span>{showAppsScriptPanel ? 'ซ่อนฐานข้อมูลเดิม (Sheet)' : 'ตั้งค่าฐานข้อมูลเดิม (Sheet)'}</span>
+                  <span>{showAppsScriptPanel ? 'ซ่อนตั้งค่า Sheets / โค้ด' : 'ดูโค้ด Apps Script & Sheets ID'}</span>
                 </button>
               )}
             </div>
           </div>
-
-          {migrationStatus && (
-            <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-              <span>
-                ย้ายข้อมูลจาก Google Sheet เข้าสู่ Firebase แล้ว: รายงานสถานการณ์{' '}
-                <strong>{migrationStatus.recordsMigrated}</strong> รายการ, อ้อยตกหล่น{' '}
-                <strong>{migrationStatus.fallenCaneMigrated}</strong> รายการ
-              </span>
-              <span className="text-emerald-700">
-                {new Date(migrationStatus.migratedAt).toLocaleString('th-TH')}
-              </span>
-            </div>
-          )}
         </div>
       </div>
 
-      {/* Optional Legacy Google Sheet Configuration & Migration Reference */}
+      {/* Expandable Google Sheets & Apps Script Configuration Panel */}
       {showAppsScriptPanel && syncConfig && onSaveSyncConfig && (
         <div className="bg-slate-50 rounded-2xl border border-slate-200 p-4 sm:p-5">
           <AppsScriptView

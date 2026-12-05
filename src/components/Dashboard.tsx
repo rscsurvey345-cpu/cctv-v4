@@ -51,8 +51,10 @@ import {
   AlertOctagon,
   Trash2,
   RefreshCw,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { PhotoModal } from './PhotoModal';
+import { ConfirmModal } from './ConfirmModal';
 import {
   getDriveThumbnailUrl,
   getDriveFallbackUrl,
@@ -65,6 +67,7 @@ interface DashboardProps {
   stationGroups: StationGroup[];
   fallenCaneRecords?: FallenCaneRecord[];
   onDeleteFallenCane?: (id: string) => void;
+  onExportExcel?: (dateStr: string) => void;
   onRequestScope?: (scope: { dateStr?: string; monthPrefix?: string; loadAll?: boolean }) => void;
   onRequestFallenScope?: (scope: { dateStr?: string; loadAll?: boolean }) => void;
   isLoadingRecords?: boolean;
@@ -79,6 +82,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   stationGroups,
   fallenCaneRecords = [],
   onDeleteFallenCane,
+  onExportExcel,
   onRequestScope,
   onRequestFallenScope,
   isLoadingRecords = false,
@@ -142,6 +146,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   // Calendar filter for Fallen Sugarcane (default to today's date to save daily read quota)
   const [fallenFilterDate, setFallenFilterDate] = useState<string>(today.dateStr);
   const [brokenFallenDriveIds, setBrokenFallenDriveIds] = useState<Set<string>>(new Set());
+  const [pendingDeleteFallen, setPendingDeleteFallen] = useState<FallenCaneRecord | null>(null);
 
   useEffect(() => {
     if (!onRequestFallenScope) return;
@@ -420,6 +425,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <option value="monthly">สรุปรายเดือน</option>
               <option value="all">สรุปทั้งหมด (ตลอดฤดูหีบ)</option>
             </select>
+            {onExportExcel && (period === 'daily' || period === 'hourly') && (
+              <button
+                type="button"
+                onClick={() => onExportExcel(selectedDate)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs cursor-pointer"
+                title="ดาวน์โหลดรายงานประจำวันครบ 24 ช่วงเวลา (.xlsx)"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>ดาวน์โหลด Excel (.xlsx)</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1110,11 +1126,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           {onDeleteFallenCane && (
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm(`ต้องการลบรายงานอ้อยตกหล่นของ ${item.stationName} หรือไม่?`)) {
-                                onDeleteFallenCane(item.id);
-                                }
-                              }}
+                              onClick={() => setPendingDeleteFallen(item)}
                               title="ลบรายงาน"
                               className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 transition-colors cursor-pointer"
                             >
@@ -1156,6 +1168,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
           imageType="fallen"
         />
       )}
+      <ConfirmModal
+        isOpen={Boolean(pendingDeleteFallen)}
+        title="ยืนยันลบรายงานอ้อยตกหล่น?"
+        description={
+          pendingDeleteFallen
+            ? `ต้องการลบรายงานอ้อยตกหล่นของ ${pendingDeleteFallen.stationName} (${pendingDeleteFallen.thaiDateFormatted}) ออกจาก Google Sheets ใช่หรือไม่?`
+            : ''
+        }
+        confirmLabel="ยืนยันลบ"
+        variant="danger"
+        onConfirm={() => {
+          if (pendingDeleteFallen && onDeleteFallenCane) {
+            onDeleteFallenCane(pendingDeleteFallen.id);
+          }
+          setPendingDeleteFallen(null);
+        }}
+        onCancel={() => setPendingDeleteFallen(null)}
+      />
     </div>
   );
 };

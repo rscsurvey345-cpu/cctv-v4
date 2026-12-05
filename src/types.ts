@@ -69,4 +69,5 @@ export interface GoogleSyncConfig {
   fallenCaneFolderId?: string;
   scriptWebhookUrl?: string;
   autoSync: boolean;
+  configVersion?: number;
 }

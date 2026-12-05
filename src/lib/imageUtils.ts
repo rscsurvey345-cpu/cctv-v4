@@ -1,8 +1,8 @@
 /**
- * Utility to compress images on the client side before saving to Firestore.
+ * Utility to compress images on the client side before uploading to Google Drive via Google Apps Script.
  * Uses compact web-optimized sizing (max 640px, JPEG ~55% quality, target <= 45KB)
- * to minimize Firestore Enterprise 4KB read-unit consumption (~75% fewer read units per photo)
- * while keeping scale, crane, and fallen-cane photos crisp and legible on mobile and desktop.
+ * so batch uploads and single-record saves complete rapidly even on mobile networks
+ * while keeping scale, crane, and fallen-cane photos crisp and legible.
  */
 export function compressImageFile(
   file: File,

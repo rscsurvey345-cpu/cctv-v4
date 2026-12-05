@@ -10,6 +10,10 @@ import {
 import {
   loadRecords,
   saveRecords,
+  clearRecordsForDateFromStorage,
+  clearFallenForDateFromStorage,
+  addDeletedRecordId,
+  addDeletedFallenCaneId,
   loadFallenCaneRecords,
   saveFallenCaneRecords,
   loadSyncConfig,
@@ -20,60 +24,70 @@ import {
   saveStationGroups,
   saveStationConfigUpdatedAt,
   resetStationsToDefault,
+  resetSyncConfigToPermanentDefault,
+  DEFAULT_SCRIPT_WEBHOOK_URL,
+  TARGET_SPREADSHEET_ID,
 } from './lib/storage';
-import { getCurrentThaiDate } from './constants/stations';
+import {
+  getCurrentThaiDate,
+  toFullThaiDate,
+  toThaiDateFormatted,
+  normalizeTimeSlot,
+} from './constants/stations';
+import {
+  fetchRecordsFromGoogleSheet,
+  invalidateSheetCache,
+  addStationRecordToSheet,
+  updateStationRecordInSheet,
+  batchSaveStationRecordsToSheet,
+  deleteStationRecordFromSheet,
+  deleteRecordsByDateFromSheet,
+  addFallenCaneRecordToSheet,
+  deleteFallenCaneRecordFromSheet,
+  saveStationConfigToSheet,
+  mergeLocalAndCloudRecords,
+} from './lib/syncSheet';
+import { exportDailyReportToExcel } from './lib/excelExport';
 import { Header } from './components/Header';
 import { RecordForm } from './components/RecordForm';
+import { DailyBatchForm } from './components/DailyBatchForm';
 import { FallenCaneForm } from './components/FallenCaneForm';
 import { RecordTable } from './components/RecordTable';
 import { Dashboard } from './components/Dashboard';
 import { StationSettings } from './components/StationSettings';
 import { AppsScriptView } from './components/AppsScriptView';
+import { ConfirmModal } from './components/ConfirmModal';
 import {
-  StationRecordScope,
-  FallenCaneScope,
-  getStationScopeKey,
-  getFallenScopeKey,
-  isQuotaExceededError,
-  isInQuotaCooldown,
-  clearQuotaCooldown,
-  seedStationDateCache,
-  createStationRecordInFirestore,
-  updateStationRecordInFirestore,
-  deleteStationRecordInFirestore,
-  createFallenCaneRecordInFirestore,
-  deleteFallenCaneRecordInFirestore,
-  saveStationConfigInFirestore,
-  fetchStationConfigFromFirestore,
-  fetchStationRecordsScope,
-  fetchFallenCaneScope,
-  getMigrationMeta,
-  loadCachedMigrationMeta,
-} from './lib/firestoreDb';
-import { migrateAllFromGoogleSheetToFirebase } from './lib/migration';
-import { CheckCircle2, AlertCircle, AlertTriangle, RefreshCw } from 'lucide-react';
+  CheckCircle2,
+  AlertCircle,
+  AlertTriangle,
+  RefreshCw,
+  Camera,
+  Table2,
+  FileSpreadsheet,
+  X,
+} from 'lucide-react';
 
-function extractFriendlyError(err: unknown, fallback: string): string {
-  if (!err) return fallback;
-  if (isQuotaExceededError(err)) {
-    return 'โควต้าใช้งานฟรีประจำวันของ Firebase เต็มชั่วคราว (ระบบจะรีเซ็ตใหม่อัตโนมัติในวันถัดไป)';
-  }
-  const raw = err instanceof Error ? err.message : String(err);
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed && parsed.error) {
-      if (isQuotaExceededError(parsed.error)) {
-        return 'โควต้าใช้งานฟรีประจำวันของ Firebase เต็มชั่วคราว (ระบบจะรีเซ็ตใหม่อัตโนมัติในวันถัดไป)';
-      }
-      if (String(parsed.error).includes('Missing or insufficient permissions')) {
-        return `ไม่สามารถเข้าถึงข้อมูลฐานข้อมูล (${parsed.path || 'Firestore'}) กรุณาตรวจสอบกฎความปลอดภัยของ Firebase`;
-      }
-      return String(parsed.error);
-    }
-  } catch {
-    // Plain string message
-  }
-  return raw || fallback;
+interface StationRecordScope {
+  dateStr?: string;
+  monthPrefix?: string;
+  loadAll?: boolean;
+}
+
+interface FallenCaneScope {
+  dateStr?: string;
+  loadAll?: boolean;
+}
+
+function getStationScopeKey(scope: StationRecordScope): string {
+  if (scope.loadAll) return 'all';
+  if (scope.monthPrefix) return `m:${scope.monthPrefix}`;
+  return `d:${scope.dateStr || ''}`;
+}
+
+function getFallenScopeKey(scope: FallenCaneScope): string {
+  if (scope.loadAll) return 'all';
+  return `d:${scope.dateStr || ''}`;
 }
 
 function formatNowTime(): string {
@@ -85,11 +99,11 @@ export default function App() {
   const todayStr = getCurrentThaiDate().dateStr;
 
   const [currentTab, setCurrentTab] = useState<ViewTab>('record');
-  const [records, setRecords] = useState<StationRecord[]>(() => {
-    const cached = loadRecords();
-    seedStationDateCache(todayStr, cached);
-    return cached;
-  });
+  const [recordMode, setRecordMode] = useState<'batch' | 'single'>('batch');
+  const [activeDate, setActiveDate] = useState<string>(todayStr);
+  const [resetVersion, setResetVersion] = useState<number>(0);
+
+  const [records, setRecords] = useState<StationRecord[]>(() => loadRecords());
   const [fallenCaneRecords, setFallenCaneRecords] = useState<FallenCaneRecord[]>(() =>
     loadFallenCaneRecords()
   );
@@ -103,7 +117,6 @@ export default function App() {
   const [isLoadingFallen, setIsLoadingFallen] = useState<boolean>(false);
   const [hasLoadedAllRecords, setHasLoadedAllRecords] = useState<boolean>(false);
 
-  const [tableDate, setTableDate] = useState<string>(todayStr);
   const [dashboardScope, setDashboardScope] = useState<StationRecordScope>(() => ({
     dateStr: todayStr,
   }));
@@ -115,27 +128,27 @@ export default function App() {
   }));
 
   const [lastRefreshed, setLastRefreshed] = useState<string>('');
-  const [quotaExceeded, setQuotaExceeded] = useState<boolean>(() => isInQuotaCooldown());
-  const [isMigrating, setIsMigrating] = useState<boolean>(false);
-  const [migrationStatus, setMigrationStatus] = useState<{
-    migratedAt: number;
-    recordsMigrated: number;
-    fallenCaneMigrated: number;
-  } | null>(() => loadCachedMigrationMeta());
-  const [fatalError, setFatalError] = useState<Error | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [notification, setNotification] = useState<{
     type: 'success' | 'info' | 'error';
     message: string;
   } | null>(null);
 
-  const hasFetchedBootConfigRef = useRef<boolean>(false);
-  const hasCheckedSettingsMetaRef = useRef<boolean>(false);
+  // Confirm Modal state for daily delete
+  const [deleteDateModal, setDeleteDateModal] = useState<{
+    dateStr: string;
+    includeFallenCane: boolean;
+  } | null>(null);
+  const [isDeletingDate, setIsDeletingDate] = useState<boolean>(false);
+
+  const hasBootFetchedRef = useRef<boolean>(false);
   const stationSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  if (fatalError) {
-    throw fatalError;
-  }
+  const sheetCfg = {
+    webhookUrl: syncConfig.scriptWebhookUrl,
+    spreadsheetId: syncConfig.spreadsheetId || TARGET_SPREADSHEET_ID,
+  };
 
   const showNotification = useCallback(
     (message: string, type: 'success' | 'info' | 'error' = 'success') => {
@@ -146,7 +159,6 @@ export default function App() {
     []
   );
 
-  // Cleanup timers on unmount
   useEffect(() => {
     return () => {
       if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
@@ -154,209 +166,196 @@ export default function App() {
     };
   }, []);
 
-  // Helper: load shared station config (1 doc read max every 6 hours unless forceServer)
-  const loadStationConfig = useCallback(async (forceServer = false) => {
-    try {
-      const res = await fetchStationConfigFromFirestore({ forceServer });
-      if (res.quotaExceeded) {
-        setQuotaExceeded(true);
-      } else if (forceServer || !res.fromCache) {
-        setQuotaExceeded(false);
+  const applyStationConfigFromCloud = useCallback(
+    (cfg?: { stations: StationItem[]; groups: StationGroup[]; updatedAt?: number }) => {
+      if (!cfg) return;
+      if (Array.isArray(cfg.stations) && cfg.stations.length > 0) {
+        const normStations = [...cfg.stations]
+          .sort((a, b) => a.order - b.order)
+          .map((s, idx) => ({ ...s, order: idx }));
+        setStations(normStations);
+        saveStationItems(normStations);
       }
-      if (res.config) {
-        if (Array.isArray(res.config.stations) && res.config.stations.length > 0) {
-          const normalizedStations = [...res.config.stations]
-            .sort((a, b) => a.order - b.order)
-            .map((s, idx) => ({ ...s, order: idx }));
-          setStations(normalizedStations);
-          saveStationItems(normalizedStations);
-        }
-        if (Array.isArray(res.config.groups)) {
-          const normalizedGroups = [...res.config.groups]
-            .sort((a, b) => a.order - b.order)
-            .map((g, idx) => ({ ...g, order: idx }));
-          setStationGroups(normalizedGroups);
-          saveStationGroups(normalizedGroups);
-        }
-        if (res.config.updatedAt > 0) {
-          saveStationConfigUpdatedAt(res.config.updatedAt);
-        }
-        if (!res.fromCache) setLastRefreshed(formatNowTime());
+      if (Array.isArray(cfg.groups)) {
+        const normGroups = [...cfg.groups]
+          .sort((a, b) => a.order - b.order)
+          .map((g, idx) => ({ ...g, order: idx }));
+        setStationGroups(normGroups);
+        saveStationGroups(normGroups);
       }
-      return res;
-    } catch (err) {
-      if (isQuotaExceededError(err)) {
-        setQuotaExceeded(true);
-        return { config: null, fromCache: true, quotaExceeded: true };
-      }
-      setFatalError(err instanceof Error ? err : new Error(String(err)));
-      return { config: null, fromCache: true, quotaExceeded: false };
-    }
-  }, []);
-
-  // Helper: on-demand cached fetch for station_records
-  const loadStationRecords = useCallback(
-    async (scope: StationRecordScope, forceServer = false) => {
-      setIsLoadingRecords(true);
-      try {
-        const res = await fetchStationRecordsScope(scope, { forceServer });
-        if (res.quotaExceeded) {
-          setQuotaExceeded(true);
-        } else {
-          setQuotaExceeded(false);
-        }
-
-        if (res.records.length > 0 || !res.quotaExceeded) {
-          setRecords(res.records);
-          if (scope.loadAll && !res.quotaExceeded) {
-            setHasLoadedAllRecords(true);
-          }
-          // Keep today's records cached in localStorage for instant offline fallback
-          const todayKey = getCurrentThaiDate().dateStr;
-          const todaySubset = res.records.filter((r) => r.dateStr === todayKey);
-          if (todaySubset.length > 0 || scope.dateStr === todayKey) {
-            saveRecords(todaySubset);
-          }
-        }
-        if (!res.fromCache) {
-          setLastRefreshed(formatNowTime());
-        }
-        return res;
-      } catch (err) {
-        if (isQuotaExceededError(err)) {
-          setQuotaExceeded(true);
-          return { records: [], fromCache: true, quotaExceeded: true };
-        }
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
-        return { records: [], fromCache: true, quotaExceeded: false };
-      } finally {
-        setIsLoadingRecords(false);
+      if (cfg.updatedAt && cfg.updatedAt > 0) {
+        saveStationConfigUpdatedAt(cfg.updatedAt);
       }
     },
     []
   );
 
-  // Helper: on-demand cached fetch for fallen_cane_records
-  const loadFallenCane = useCallback(async (scope: FallenCaneScope, forceServer = false) => {
-    setIsLoadingFallen(true);
-    try {
-      const res = await fetchFallenCaneScope(scope, { forceServer });
-      if (res.quotaExceeded) {
-        setQuotaExceeded(true);
-      } else {
-        setQuotaExceeded(false);
+  /**
+   * Single Batch Read from Google Sheets (NO auto-polling!).
+   * Only called on initial page open, explicit date/scope change (hits 5-min memory cache), or explicit Refresh click.
+   */
+  const loadDateFromSheet = useCallback(
+    async (
+      scope: StationRecordScope,
+      options?: {
+        includeConfig?: boolean;
+        includeFallen?: boolean;
+        fallenDateStr?: string;
+        forceRefresh?: boolean;
       }
-
-      if (res.records.length > 0 || !res.quotaExceeded) {
-        setFallenCaneRecords(res.records);
-        const todayKey = getCurrentThaiDate().dateStr;
-        const todaySubset = res.records.filter((r) => r.dateStr === todayKey);
-        if (todaySubset.length > 0 || scope.dateStr === todayKey) {
-          saveFallenCaneRecords(todaySubset);
-        }
-      }
-      if (!res.fromCache) {
-        setLastRefreshed(formatNowTime());
-      }
-      return res;
-    } catch (err) {
-      if (isQuotaExceededError(err)) {
-        setQuotaExceeded(true);
-        return { records: [], fromCache: true, quotaExceeded: true };
-      }
-      setFatalError(err instanceof Error ? err : new Error(String(err)));
-      return { records: [], fromCache: true, quotaExceeded: false };
-    } finally {
-      setIsLoadingFallen(false);
-    }
-  }, []);
-
-  // 1. On startup: ONLY check station_config (0 reads if cached within 6 hours; NO boot-time record downloads or auto-migration!)
-  useEffect(() => {
-    if (hasFetchedBootConfigRef.current) return;
-    hasFetchedBootConfigRef.current = true;
-    loadStationConfig(false);
-  }, [loadStationConfig]);
-
-  // 2. Load station_records ONLY when viewing Table or Dashboard
-  useEffect(() => {
-    if (currentTab === 'table') {
-      loadStationRecords({ dateStr: tableDate }, false);
-    } else if (currentTab === 'dashboard') {
-      if (dashboardScope.loadAll && !hasLoadedAllRecords) {
-        // Require explicit button click to load entire season
-        return;
-      }
-      loadStationRecords(dashboardScope, false);
-    }
-  }, [currentTab, tableDate, dashboardScope, hasLoadedAllRecords, loadStationRecords]);
-
-  // 3. Load fallen_cane_records ONLY when viewing Fallen Cane or Dashboard (scoped by date by default!)
-  useEffect(() => {
-    if (currentTab === 'fallen-cane') {
-      loadFallenCane(fallenFormScope, false);
-    } else if (currentTab === 'dashboard') {
-      loadFallenCane(dashboardFallenScope, false);
-    }
-  }, [currentTab, fallenFormScope, dashboardFallenScope, loadFallenCane]);
-
-  // 4. Load migration metadata ONLY once when user opens Settings tab (if not cached locally)
-  useEffect(() => {
-    if (currentTab !== 'settings' || migrationStatus || hasCheckedSettingsMetaRef.current) return;
-    hasCheckedSettingsMetaRef.current = true;
-    getMigrationMeta({ forceServer: false }).then((meta) => {
-      if (meta && meta.migratedAt > 0) {
-        setMigrationStatus({
-          migratedAt: meta.migratedAt,
-          recordsMigrated: meta.recordsMigrated,
-          fallenCaneMigrated: meta.fallenCaneMigrated,
-        });
-      }
-    });
-  }, [currentTab, migrationStatus]);
-
-  // Manual Google Sheet -> Firebase migration (never auto-runs on boot)
-  const runMigrationFromSheet = useCallback(
-    async (force = true) => {
-      setIsMigrating(true);
+    ) => {
+      setIsLoadingRecords(true);
+      if (options?.includeFallen) setIsLoadingFallen(true);
       try {
-        clearQuotaCooldown();
-        const result = await migrateAllFromGoogleSheetToFirebase({
-          webhookUrl: syncConfig.scriptWebhookUrl,
-          force,
+        const res = await fetchRecordsFromGoogleSheet(syncConfig.scriptWebhookUrl, {
+          dateStr: scope.loadAll ? 'all' : scope.dateStr,
+          monthPrefix: scope.monthPrefix,
+          fallenDateStr: options?.fallenDateStr || scope.dateStr || 'all',
+          spreadsheetId: syncConfig.spreadsheetId || TARGET_SPREADSHEET_ID,
+          includeConfig: options?.includeConfig ?? false,
+          includeFallen: options?.includeFallen ?? false,
+          forceRefresh: options?.forceRefresh ?? false,
         });
 
-        const latestMeta = loadCachedMigrationMeta();
-        if (latestMeta) {
-          setMigrationStatus({
-            migratedAt: latestMeta.migratedAt,
-            recordsMigrated: latestMeta.recordsMigrated,
-            fallenCaneMigrated: latestMeta.fallenCaneMigrated,
+        if (!res.success) {
+          setSyncError(res.message || 'ไม่สามารถดึงข้อมูลจาก Google Sheets ได้');
+          return res;
+        }
+
+        setSyncError(null);
+
+        if (options?.includeConfig && res.stationConfig) {
+          applyStationConfigFromCloud(res.stationConfig);
+        }
+
+        setRecords((prev) => {
+          let next: StationRecord[];
+          if (scope.loadAll) {
+            next = mergeLocalAndCloudRecords(prev, res.records);
+            setHasLoadedAllRecords(true);
+          } else if (scope.monthPrefix) {
+            const other = prev.filter((r) => !r.dateStr.startsWith(scope.monthPrefix!));
+            const localMonth = prev.filter((r) => r.dateStr.startsWith(scope.monthPrefix!));
+            const merged = mergeLocalAndCloudRecords(localMonth, res.records);
+            next = [...merged, ...other].sort((a, b) => b.createdAt - a.createdAt);
+          } else if (scope.dateStr) {
+            const other = prev.filter((r) => r.dateStr !== scope.dateStr);
+            const localDay = prev.filter((r) => r.dateStr === scope.dateStr);
+            const merged = mergeLocalAndCloudRecords(localDay, res.records);
+            next = [...merged, ...other].sort((a, b) => b.createdAt - a.createdAt);
+          } else {
+            next = res.records;
+          }
+          saveRecords(next);
+          return next;
+        });
+
+        if (options?.includeFallen) {
+          const fTarget = options.fallenDateStr || scope.dateStr || 'all';
+          setFallenCaneRecords((prev) => {
+            if (fTarget === 'all') {
+              saveFallenCaneRecords(res.fallenCaneRecords);
+              return res.fallenCaneRecords;
+            }
+            const other = prev.filter((f) => f.dateStr !== fTarget);
+            const next = [...res.fallenCaneRecords, ...other].sort(
+              (a, b) => b.createdAt - a.createdAt
+            );
+            saveFallenCaneRecords(next);
+            return next;
           });
         }
 
-        if (result.success) {
-          setQuotaExceeded(false);
-          showNotification(result.message, 'success');
-        } else {
-          showNotification(result.message, 'error');
+        if (!res.fromCache) {
+          setLastRefreshed(formatNowTime());
         }
-      } catch (err) {
-        if (isQuotaExceededError(err)) setQuotaExceeded(true);
-        showNotification(
-          extractFriendlyError(err, 'เกิดข้อผิดพลาดในการย้ายข้อมูลเข้า Firebase'),
-          'error'
-        );
+        return res;
       } finally {
-        setIsMigrating(false);
+        setIsLoadingRecords(false);
+        if (options?.includeFallen) setIsLoadingFallen(false);
       }
     },
-    [syncConfig.scriptWebhookUrl, showNotification]
+    [syncConfig.scriptWebhookUrl, syncConfig.spreadsheetId, applyStationConfigFromCloud]
   );
 
-  // Scope handlers (deduplicated so switching tabs/renders never causes unnecessary reads)
-  const handleSelectTableDate = useCallback((nextDate: string) => {
-    setTableDate(nextDate);
+  // 1. Initial boot: 1 single batch read for today's date + station config + today's fallen cane
+  useEffect(() => {
+    if (hasBootFetchedRef.current) return;
+    hasBootFetchedRef.current = true;
+    loadDateFromSheet(
+      { dateStr: todayStr },
+      { includeConfig: true, includeFallen: true, fallenDateStr: todayStr, forceRefresh: false }
+    );
+  }, [todayStr, loadDateFromSheet]);
+
+  // 2. When activeDate changes while on record or table tab (cached for 5 mins per date)
+  const prevActiveDateRef = useRef<string>(todayStr);
+  useEffect(() => {
+    if (prevActiveDateRef.current === activeDate) return;
+    prevActiveDateRef.current = activeDate;
+    loadDateFromSheet(
+      { dateStr: activeDate },
+      { includeConfig: false, includeFallen: true, fallenDateStr: activeDate, forceRefresh: false }
+    );
+  }, [activeDate, loadDateFromSheet]);
+
+  // 3. When viewing Dashboard and scope changes
+  useEffect(() => {
+    if (currentTab !== 'dashboard') return;
+    if (dashboardScope.loadAll && !hasLoadedAllRecords) return;
+    loadDateFromSheet(dashboardScope, {
+      includeConfig: false,
+      includeFallen: true,
+      fallenDateStr: dashboardFallenScope.loadAll ? 'all' : dashboardFallenScope.dateStr,
+      forceRefresh: false,
+    });
+  }, [currentTab, dashboardScope, dashboardFallenScope, hasLoadedAllRecords, loadDateFromSheet]);
+
+  // 4. When viewing Fallen Cane tab and filter date changes
+  useEffect(() => {
+    if (currentTab !== 'fallen-cane') return;
+    const fDate = fallenFormScope.loadAll ? 'all' : fallenFormScope.dateStr || activeDate;
+    setIsLoadingFallen(true);
+    fetchRecordsFromGoogleSheet(syncConfig.scriptWebhookUrl, {
+      dateStr: activeDate,
+      fallenDateStr: fDate,
+      spreadsheetId: syncConfig.spreadsheetId || TARGET_SPREADSHEET_ID,
+      includeConfig: false,
+      includeFallen: true,
+      forceRefresh: false,
+    })
+      .then((res) => {
+        if (res.success) {
+          setSyncError(null);
+          setFallenCaneRecords((prev) => {
+            if (fDate === 'all') {
+              saveFallenCaneRecords(res.fallenCaneRecords);
+              return res.fallenCaneRecords;
+            }
+            const other = prev.filter((f) => f.dateStr !== fDate);
+            const next = [...res.fallenCaneRecords, ...other].sort(
+              (a, b) => b.createdAt - a.createdAt
+            );
+            saveFallenCaneRecords(next);
+            return next;
+          });
+        } else if (res.message) {
+          setSyncError(res.message);
+        }
+      })
+      .finally(() => setIsLoadingFallen(false));
+  }, [
+    currentTab,
+    fallenFormScope,
+    activeDate,
+    syncConfig.scriptWebhookUrl,
+    syncConfig.spreadsheetId,
+  ]);
+
+  // Scope handlers
+  const handleSelectActiveDate = useCallback((nextDate: string) => {
+    if (!nextDate) return;
+    setActiveDate(nextDate);
   }, []);
 
   const handleDashboardRequestScope = useCallback((scope: StationRecordScope) => {
@@ -367,11 +366,17 @@ export default function App() {
 
   const handleDashboardLoadAll = useCallback(async () => {
     setDashboardScope({ loadAll: true });
-    const res = await loadStationRecords({ loadAll: true }, false);
-    if (!res.quotaExceeded) {
+    const res = await loadDateFromSheet(
+      { loadAll: true },
+      { includeConfig: false, includeFallen: true, fallenDateStr: 'all', forceRefresh: true }
+    );
+    if (res.success) {
       setHasLoadedAllRecords(true);
+      showNotification(`โหลดประวัติทั้งหมด ${res.records.length} รายการเรียบร้อยแล้ว`, 'success');
+    } else {
+      showNotification(res.message || 'ไม่สามารถโหลดข้อมูลทั้งหมดได้', 'error');
     }
-  }, [loadStationRecords]);
+  }, [loadDateFromSheet, showNotification]);
 
   const handleFallenFormRequestScope = useCallback((scope: FallenCaneScope) => {
     setFallenFormScope((prev) =>
@@ -385,44 +390,48 @@ export default function App() {
     );
   }, []);
 
-  const handleTabChange = (tab: ViewTab) => {
-    setCurrentTab(tab);
-  };
-
-  // Refresh ONLY the active tab's single scope to minimize read units
+  // Manual Refresh ONLY (force-bypasses 5-min cache)
   const handleManualRefresh = async (showToast = true) => {
     setIsRefreshing(true);
-    clearQuotaCooldown();
     try {
-      let hitQuota = false;
-      if (currentTab === 'table') {
-        const res = await loadStationRecords({ dateStr: tableDate }, true);
-        hitQuota = res.quotaExceeded;
+      let res;
+      if (currentTab === 'dashboard') {
+        res = await loadDateFromSheet(dashboardScope, {
+          includeConfig: true,
+          includeFallen: true,
+          fallenDateStr: dashboardFallenScope.loadAll ? 'all' : dashboardFallenScope.dateStr,
+          forceRefresh: true,
+        });
       } else if (currentTab === 'fallen-cane') {
-        const res = await loadFallenCane(fallenFormScope, true);
-        hitQuota = res.quotaExceeded;
-      } else if (currentTab === 'dashboard') {
-        if (!dashboardScope.loadAll || hasLoadedAllRecords) {
-          const r1 = await loadStationRecords(dashboardScope, true);
-          if (r1.quotaExceeded) hitQuota = true;
-        }
-        if (!hitQuota) {
-          const r2 = await loadFallenCane(dashboardFallenScope, true);
-          if (r2.quotaExceeded) hitQuota = true;
-        }
+        res = await loadDateFromSheet(
+          { dateStr: activeDate },
+          {
+            includeConfig: false,
+            includeFallen: true,
+            fallenDateStr: fallenFormScope.loadAll ? 'all' : fallenFormScope.dateStr || activeDate,
+            forceRefresh: true,
+          }
+        );
       } else {
-        const res = await loadStationConfig(true);
-        hitQuota = res.quotaExceeded;
+        res = await loadDateFromSheet(
+          { dateStr: activeDate },
+          {
+            includeConfig: true,
+            includeFallen: true,
+            fallenDateStr: activeDate,
+            forceRefresh: true,
+          }
+        );
       }
 
       if (showToast) {
-        if (hitQuota) {
+        if (res.success) {
           showNotification(
-            'โควต้าอ่านฟรีประจำวันของ Firebase ยังเต็มอยู่ แสดงข้อมูลที่บันทึกไว้ในเครื่องแทน',
-            'error'
+            `รีเฟรชข้อมูลวันที่ ${toThaiDateFormatted(activeDate)} จาก Google Sheets เรียบร้อยแล้ว`,
+            'success'
           );
         } else {
-          showNotification('ดึงข้อมูลล่าสุดจาก Firebase เรียบร้อยแล้ว', 'success');
+          showNotification(res.message || 'ไม่สามารถดึงข้อมูลจาก Google Sheets ได้', 'error');
         }
       }
     } finally {
@@ -433,18 +442,48 @@ export default function App() {
   const handlePullStationConfig = async () => {
     setIsRefreshing(true);
     try {
-      const res = await loadStationConfig(true);
-      if (res.quotaExceeded) {
-        showNotification('โควต้าอ่านฟรีประจำวันเต็มชั่วคราว ใช้รายการสถานีที่เก็บไว้ในเครื่อง', 'error');
+      const res = await fetchRecordsFromGoogleSheet(syncConfig.scriptWebhookUrl, {
+        dateStr: activeDate,
+        spreadsheetId: syncConfig.spreadsheetId || TARGET_SPREADSHEET_ID,
+        includeConfig: true,
+        includeFallen: false,
+        forceRefresh: true,
+      });
+      if (res.success) {
+        setSyncError(null);
+        if (res.stationConfig) {
+          applyStationConfigFromCloud(res.stationConfig);
+        }
+        setLastRefreshed(formatNowTime());
+        showNotification('ดึงรายการสถานีและกลุ่มล่าสุดจาก Google Sheets เรียบร้อยแล้ว', 'success');
       } else {
-        showNotification('ดึงรายการสถานีและกลุ่มล่าสุดจาก Firebase เรียบร้อยแล้ว', 'success');
+        showNotification(res.message || 'ไม่สามารถดึงรายชื่อสถานีได้', 'error');
       }
     } finally {
       setIsRefreshing(false);
     }
   };
 
-  // --- CRUD Handlers (Optimistic cache update = 0 follow-up reads!) ---
+  // --- Excel (.xlsx) Export ---
+  const handleExportExcel = useCallback(
+    (targetDateStr?: string) => {
+      const dateToExport = targetDateStr || activeDate;
+      const { fileName, recordCount } = exportDailyReportToExcel({
+        dateStr: dateToExport,
+        records,
+        stations,
+        stationGroups,
+        fallenCaneRecords,
+      });
+      showNotification(
+        `ดาวน์โหลดไฟล์ ${fileName} เรียบร้อยแล้ว (${recordCount} รายการ ครบ 24 ช่วงเวลา)`,
+        'success'
+      );
+    },
+    [activeDate, records, stations, stationGroups, fallenCaneRecords, showNotification]
+  );
+
+  // --- CRUD Handlers (Google Sheets via Apps Script) ---
   const handleSaveRecord = async (
     newRecordData: Omit<StationRecord, 'id' | 'createdAt' | 'updatedAt'>
   ) => {
@@ -456,27 +495,111 @@ export default function App() {
         id,
         createdAt: Date.now(),
         updatedAt: Date.now(),
+        syncedToGoogleSheet: false,
+      };
+
+      const res = await addStationRecordToSheet(fullRecord, sheetCfg);
+      if (!res.success) {
+        const msg = res.message || 'ไม่สามารถบันทึกข้อมูลลง Google Sheets ได้';
+        setSyncError(msg);
+        showNotification(msg, 'error');
+        throw new Error(msg);
+      }
+
+      const resolvedScaleUrl =
+        res.data?.scaleDriveUrl || res.data?.scaleUrl || fullRecord.scaleImageUrl;
+      const resolvedCraneUrl =
+        res.data?.craneDriveUrl || res.data?.craneUrl || fullRecord.craneImageUrl;
+
+      const savedRecord: StationRecord = {
+        ...fullRecord,
+        scaleImageUrl: resolvedScaleUrl,
+        craneImageUrl: resolvedCraneUrl,
+        scaleDriveId: res.data?.scaleDriveUrl || res.data?.scaleUrl || fullRecord.scaleDriveId,
+        craneDriveId: res.data?.craneDriveUrl || res.data?.craneUrl || fullRecord.craneDriveId,
         syncedToGoogleSheet: true,
       };
 
-      await createStationRecordInFirestore(fullRecord);
-
+      setSyncError(null);
       setRecords((prev) => {
-        const next = [fullRecord, ...prev.filter((r) => r.id !== fullRecord.id)].sort(
+        const next = [savedRecord, ...prev.filter((r) => r.id !== savedRecord.id)].sort(
           (a, b) => b.createdAt - a.createdAt
         );
-        if (fullRecord.dateStr === getCurrentThaiDate().dateStr) {
-          saveRecords(next);
-        }
+        saveRecords(next);
         return next;
       });
       setLastRefreshed(formatNowTime());
-      showNotification(`บันทึกข้อมูล ${fullRecord.stationName} ลง Firebase เรียบร้อยแล้ว`, 'success');
-    } catch (err) {
-      if (isQuotaExceededError(err)) setQuotaExceeded(true);
-      const friendly = extractFriendlyError(err, 'ไม่สามารถบันทึกข้อมูลลง Firebase ได้');
-      showNotification(friendly, 'error');
-      throw new Error(friendly);
+      showNotification(
+        `บันทึกข้อมูล ${savedRecord.stationName} ลง Google Sheets เรียบร้อยแล้ว`,
+        'success'
+      );
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Batch save multiple time slots / stations in ONE HTTP POST request
+  const handleBatchSaveRecords = async (recordsToSave: StationRecord[], dateStr: string) => {
+    if (recordsToSave.length === 0) return;
+    setIsSyncing(true);
+    try {
+      const res = await batchSaveStationRecordsToSheet(recordsToSave, dateStr, sheetCfg);
+      if (!res.success) {
+        const msg = res.message || 'ไม่สามารถบันทึกแบบรวมชุดลง Google Sheets ได้';
+        setSyncError(msg);
+        showNotification(msg, 'error');
+        throw new Error(msg);
+      }
+
+      const savedByKey = new Map<string, any>();
+      if (Array.isArray(res.data?.savedResults)) {
+        res.data.savedResults.forEach((sr: any) => {
+          if (sr && sr.stationName && sr.timeSlot) {
+            savedByKey.set(`${sr.stationName}|${normalizeTimeSlot(sr.timeSlot)}`, sr);
+          }
+        });
+      }
+
+      const syncedItems: StationRecord[] = recordsToSave.map((r) => {
+        const matched = savedByKey.get(`${r.stationName}|${normalizeTimeSlot(r.timeSlot)}`);
+        const scaleUrl = matched?.scaleDriveUrl || matched?.scaleUrl || r.scaleImageUrl;
+        const craneUrl = matched?.craneDriveUrl || matched?.craneUrl || r.craneImageUrl;
+        return {
+          ...r,
+          id: matched?.id || r.id,
+          scaleImageUrl: scaleUrl,
+          craneImageUrl: craneUrl,
+          scaleDriveId: matched?.scaleDriveUrl || matched?.scaleUrl || r.scaleDriveId,
+          craneDriveId: matched?.craneDriveUrl || matched?.craneUrl || r.craneDriveId,
+          syncedToGoogleSheet: true,
+        };
+      });
+
+      setSyncError(null);
+      setRecords((prev) => {
+        const map = new Map<string, StationRecord>();
+        prev.forEach((r) => {
+          map.set(`${r.dateStr}|${r.stationName}|${normalizeTimeSlot(r.timeSlot)}`, r);
+        });
+        syncedItems.forEach((r) => {
+          map.set(`${r.dateStr}|${r.stationName}|${normalizeTimeSlot(r.timeSlot)}`, r);
+        });
+        const next = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+        saveRecords(next);
+        return next;
+      });
+      setLastRefreshed(formatNowTime());
+
+      const updatedCount = res.data?.updatedCount;
+      const insertedCount = res.data?.insertedCount;
+      const detail =
+        typeof updatedCount === 'number' && typeof insertedCount === 'number'
+          ? ` (เพิ่มใหม่ ${insertedCount}, อัปเดต ${updatedCount})`
+          : '';
+      showNotification(
+        `บันทึกข้อมูล ${syncedItems.length} รายการ${detail} ลง Google Sheets เรียบร้อยแล้ว`,
+        'success'
+      );
     } finally {
       setIsSyncing(false);
     }
@@ -488,23 +611,39 @@ export default function App() {
       const nextRec: StationRecord = {
         ...updated,
         updatedAt: Date.now(),
+      };
+      const res = await updateStationRecordInSheet(nextRec, sheetCfg);
+      if (!res.success) {
+        const msg = res.message || 'ไม่สามารถอัปเดตข้อมูลใน Google Sheets ได้';
+        setSyncError(msg);
+        showNotification(msg, 'error');
+        return;
+      }
+
+      const resolvedScaleUrl =
+        res.data?.scaleDriveUrl || res.data?.scaleUrl || nextRec.scaleImageUrl;
+      const resolvedCraneUrl =
+        res.data?.craneDriveUrl || res.data?.craneUrl || nextRec.craneImageUrl;
+
+      const finalRec: StationRecord = {
+        ...nextRec,
+        scaleImageUrl: resolvedScaleUrl,
+        craneImageUrl: resolvedCraneUrl,
+        scaleDriveId: res.data?.scaleDriveUrl || res.data?.scaleUrl || nextRec.scaleDriveId,
+        craneDriveId: res.data?.craneDriveUrl || res.data?.craneUrl || nextRec.craneDriveId,
         syncedToGoogleSheet: true,
       };
-      await updateStationRecordInFirestore(nextRec);
+      setSyncError(null);
+
       setRecords((prev) => {
-        const next = prev.map((r) => (r.id === nextRec.id ? nextRec : r));
-        if (nextRec.dateStr === getCurrentThaiDate().dateStr) {
-          saveRecords(next);
-        }
+        const next = prev.map((r) => (r.id === finalRec.id ? finalRec : r));
+        saveRecords(next);
         return next;
       });
       setLastRefreshed(formatNowTime());
-      showNotification(`อัปเดตข้อมูล ${updated.stationName} ใน Firebase เรียบร้อยแล้ว`, 'success');
-    } catch (err) {
-      if (isQuotaExceededError(err)) setQuotaExceeded(true);
       showNotification(
-        extractFriendlyError(err, 'ไม่สามารถอัปเดตข้อมูลใน Firebase ได้'),
-        'error'
+        `อัปเดตข้อมูล ${updated.stationName} ใน Google Sheets เรียบร้อยแล้ว`,
+        'success'
       );
     } finally {
       setIsSyncing(false);
@@ -513,20 +652,71 @@ export default function App() {
 
   const handleDeleteRecord = async (id: string) => {
     const target = records.find((r) => r.id === id);
+    if (!target) return;
+    setIsSyncing(true);
     try {
-      await deleteStationRecordInFirestore(id);
+      const res = await deleteStationRecordFromSheet(target, sheetCfg);
+      if (!res.success) {
+        showNotification(res.message || 'ไม่สามารถลบข้อมูลใน Google Sheets ได้', 'error');
+        return;
+      }
+      addDeletedRecordId(id);
       setRecords((prev) => {
         const next = prev.filter((r) => r.id !== id);
         saveRecords(next);
         return next;
       });
       showNotification(
-        `ลบข้อมูล ${target ? target.stationName : ''} ออกจาก Firebase เรียบร้อยแล้ว`,
+        `ลบข้อมูล ${target.stationName} (${target.timeSlot}) ออกจาก Google Sheets แล้ว`,
         'info'
       );
-    } catch (err) {
-      if (isQuotaExceededError(err)) setQuotaExceeded(true);
-      showNotification(extractFriendlyError(err, 'ไม่สามารถลบข้อมูลใน Firebase ได้'), 'error');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Delete ALL records for selected date (confirmed via ConfirmModal)
+  const handleConfirmDeleteDate = async () => {
+    if (!deleteDateModal) return;
+    const { dateStr, includeFallenCane } = deleteDateModal;
+    setIsDeletingDate(true);
+    try {
+      const res = await deleteRecordsByDateFromSheet(dateStr, {
+        ...sheetCfg,
+        includeFallenCane,
+        trashDrivePhotos: true,
+      });
+
+      if (!res.success) {
+        setSyncError(res.message || 'ไม่สามารถลบข้อมูลของวันที่เลือกได้');
+        showNotification(res.message || 'ไม่สามารถลบข้อมูลของวันที่เลือกได้', 'error');
+        return;
+      }
+
+      // Clear local state & localStorage immediately so forms/table reset to blank
+      clearRecordsForDateFromStorage(dateStr);
+      setRecords((prev) => prev.filter((r) => r.dateStr !== dateStr));
+
+      if (includeFallenCane) {
+        clearFallenForDateFromStorage(dateStr);
+        setFallenCaneRecords((prev) => prev.filter((f) => f.dateStr !== dateStr));
+      }
+
+      invalidateSheetCache(dateStr);
+      setResetVersion((v) => v + 1);
+      setDeleteDateModal(null);
+      setSyncError(null);
+      setLastRefreshed(formatNowTime());
+
+      const deletedRecCount = res.data?.deletedRecords;
+      const countText =
+        typeof deletedRecCount === 'number' ? ` (${deletedRecCount} รายการ)` : '';
+      showNotification(
+        `ลบข้อมูลวันที่ ${toThaiDateFormatted(dateStr)}${countText} เรียบร้อยแล้ว พร้อมเริ่มบันทึกใหม่ทันที`,
+        'success'
+      );
+    } finally {
+      setIsDeletingDate(false);
     }
   };
 
@@ -541,28 +731,36 @@ export default function App() {
         id,
         createdAt: Date.now(),
         updatedAt: Date.now(),
+        syncedToGoogleSheet: false,
+      };
+      const res = await addFallenCaneRecordToSheet(fullRecord, sheetCfg);
+      if (!res.success) {
+        const msg = res.message || 'ไม่สามารถบันทึกรายงานอ้อยตกหล่นลง Google Sheets ได้';
+        setSyncError(msg);
+        showNotification(msg, 'error');
+        throw new Error(msg);
+      }
+
+      const resolvedDriveUrl = res.data?.driveUrl || res.data?.imageUrl;
+      const saved: FallenCaneRecord = {
+        ...fullRecord,
+        imageUrl: resolvedDriveUrl || fullRecord.imageUrl,
+        driveUrl: resolvedDriveUrl || fullRecord.driveUrl,
         syncedToGoogleSheet: true,
       };
-      await createFallenCaneRecordInFirestore(fullRecord);
+      setSyncError(null);
       setFallenCaneRecords((prev) => {
-        const next = [fullRecord, ...prev.filter((r) => r.id !== fullRecord.id)].sort(
+        const next = [saved, ...prev.filter((r) => r.id !== saved.id)].sort(
           (a, b) => b.createdAt - a.createdAt
         );
-        if (fullRecord.dateStr === getCurrentThaiDate().dateStr) {
-          saveFallenCaneRecords(next);
-        }
+        saveFallenCaneRecords(next);
         return next;
       });
       setLastRefreshed(formatNowTime());
       showNotification(
-        `บันทึกรายงานอ้อยตกหล่น (${fullRecord.stationName}) ลง Firebase เรียบร้อยแล้ว`,
+        `บันทึกรายงานอ้อยตกหล่น (${saved.stationName}) ลง Google Sheets เรียบร้อยแล้ว`,
         'success'
       );
-    } catch (err) {
-      if (isQuotaExceededError(err)) setQuotaExceeded(true);
-      const friendly = extractFriendlyError(err, 'ไม่สามารถบันทึกรายงานอ้อยตกหล่นลง Firebase ได้');
-      showNotification(friendly, 'error');
-      throw new Error(friendly);
     } finally {
       setIsSyncing(false);
     }
@@ -570,30 +768,35 @@ export default function App() {
 
   const handleDeleteFallenCaneRecord = async (id: string) => {
     const target = fallenCaneRecords.find((r) => r.id === id);
+    if (!target) return;
+    setIsSyncing(true);
     try {
-      await deleteFallenCaneRecordInFirestore(id);
+      const res = await deleteFallenCaneRecordFromSheet(target, sheetCfg);
+      if (!res.success) {
+        showNotification(res.message || 'ไม่สามารถลบรายงานอ้อยตกหล่นได้', 'error');
+        return;
+      }
+      addDeletedFallenCaneId(id);
       setFallenCaneRecords((prev) => {
         const next = prev.filter((r) => r.id !== id);
         saveFallenCaneRecords(next);
         return next;
       });
       showNotification(
-        `ลบรายงานอ้อยตกหล่น ${target ? target.stationName : ''} ออกจาก Firebase เรียบร้อยแล้ว`,
+        `ลบรายงานอ้อยตกหล่น ${target.stationName} ออกจาก Google Sheets แล้ว`,
         'info'
       );
-    } catch (err) {
-      if (isQuotaExceededError(err)) setQuotaExceeded(true);
-      showNotification(
-        extractFriendlyError(err, 'ไม่สามารถลบรายงานอ้อยตกหล่นใน Firebase ได้'),
-        'error'
-      );
+    } finally {
+      setIsSyncing(false);
     }
   };
 
   const handleSaveSyncConfig = (cfg: GoogleSyncConfig) => {
     setSyncConfig(cfg);
     saveSyncConfig(cfg);
-    showNotification('บันทึกการตั้งค่าการเชื่อมโยงฐานข้อมูลเดิมแล้ว', 'info');
+    invalidateSheetCache();
+    setSyncError(null);
+    showNotification('บันทึกการตั้งค่า Google Sheets & Apps Script URL เรียบร้อยแล้ว', 'success');
   };
 
   // --- Station & Group Config Handlers ---
@@ -617,13 +820,11 @@ export default function App() {
     saveStationConfigUpdatedAt(updatedAt);
 
     if (renameInfo?.updateRecords && renameInfo.oldName !== renameInfo.newName) {
-      const affected = records.filter((r) => r.stationName === renameInfo.oldName);
-      for (const rec of affected) {
-        await updateStationRecordInFirestore({
-          ...rec,
-          stationName: renameInfo.newName,
-          updatedAt: Date.now(),
-        }).catch(() => {});
+      const affected = records
+        .filter((r) => r.stationName === renameInfo.oldName)
+        .map((r) => ({ ...r, stationName: renameInfo.newName, updatedAt: Date.now() }));
+      if (affected.length > 0) {
+        batchSaveStationRecordsToSheet(affected, activeDate, sheetCfg).catch(() => {});
       }
       setRecords((prev) =>
         prev.map((r) =>
@@ -634,28 +835,22 @@ export default function App() {
 
     if (stationSyncTimerRef.current) clearTimeout(stationSyncTimerRef.current);
     stationSyncTimerRef.current = setTimeout(async () => {
-      try {
-        await saveStationConfigInFirestore({
-          stations: normalizedStations,
-          groups: normalizedGroups,
-          updatedAt,
-        });
-      } catch (err) {
-        if (isQuotaExceededError(err)) setQuotaExceeded(true);
-        showNotification(
-          extractFriendlyError(err, 'ไม่สามารถซิงก์การตั้งค่าสถานีขึ้น Firebase ได้'),
-          'error'
-        );
+      const res = await saveStationConfigToSheet(
+        { stations: normalizedStations, groups: normalizedGroups, updatedAt },
+        sheetCfg
+      );
+      if (!res.success) {
+        showNotification(res.message || 'ไม่สามารถซิงก์การตั้งค่าสถานีขึ้น Google Sheets ได้', 'error');
       }
-    }, 500);
+    }, 600);
 
     if (renameInfo) {
       showNotification(
-        `เปลี่ยนชื่อสถานีเป็น "${renameInfo.newName}" และบันทึกผ่าน Firebase เรียบร้อยแล้ว`,
+        `เปลี่ยนชื่อสถานีเป็น "${renameInfo.newName}" และบันทึกแล้ว`,
         'success'
       );
     } else {
-      showNotification('บันทึกการตั้งค่าสถานีขึ้น Firebase แล้ว', 'success');
+      showNotification('บันทึกการตั้งค่าสถานีขึ้น Google Sheets แล้ว', 'success');
     }
   };
 
@@ -670,16 +865,16 @@ export default function App() {
         .sort((a, b) => a.order - b.order)
         .map((g, idx) => ({ ...g, order: idx }));
 
-      await saveStationConfigInFirestore({
-        stations: normalizedStations,
-        groups: normalizedGroups,
-        updatedAt: Date.now(),
-      });
-      setLastRefreshed(formatNowTime());
-      showNotification('ซิงก์รายการสถานีและกลุ่มขึ้น Firebase เรียบร้อยแล้ว', 'success');
-    } catch (err) {
-      if (isQuotaExceededError(err)) setQuotaExceeded(true);
-      showNotification(extractFriendlyError(err, 'ซิงก์การตั้งค่าขึ้น Firebase ไม่สำเร็จ'), 'error');
+      const res = await saveStationConfigToSheet(
+        { stations: normalizedStations, groups: normalizedGroups, updatedAt: Date.now() },
+        sheetCfg
+      );
+      if (res.success) {
+        setLastRefreshed(formatNowTime());
+        showNotification('ซิงก์รายการสถานีและกลุ่มขึ้น Google Sheets เรียบร้อยแล้ว', 'success');
+      } else {
+        showNotification(res.message || 'ซิงก์การตั้งค่าขึ้น Google Sheets ไม่สำเร็จ', 'error');
+      }
     } finally {
       setIsSyncing(false);
     }
@@ -693,15 +888,12 @@ export default function App() {
     setStations(defaults.stations);
     setStationGroups(defaults.groups);
 
-    try {
-      await saveStationConfigInFirestore({
-        stations: defaults.stations,
-        groups: defaults.groups,
-        updatedAt,
-      });
-    } catch (err) {
-      if (isQuotaExceededError(err)) setQuotaExceeded(true);
-      showNotification(extractFriendlyError(err, 'รีเซ็ตข้อมูลใน Firebase ไม่สำเร็จ'), 'error');
+    const res = await saveStationConfigToSheet(
+      { stations: defaults.stations, groups: defaults.groups, updatedAt },
+      sheetCfg
+    );
+    if (!res.success) {
+      showNotification(res.message || 'รีเซ็ตข้อมูลใน Google Sheets ไม่สำเร็จ', 'error');
       return;
     }
 
@@ -711,17 +903,24 @@ export default function App() {
     );
   };
 
+  const modalDateRecordCount = deleteDateModal
+    ? records.filter((r) => r.dateStr === deleteDateModal.dateStr).length
+    : 0;
+  const modalDateFallenCount = deleteDateModal
+    ? fallenCaneRecords.filter((f) => f.dateStr === deleteDateModal.dateStr).length
+    : 0;
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col selection:bg-emerald-200 selection:text-emerald-900">
       {/* App Header & Navigation */}
       <Header
         currentTab={currentTab}
-        onTabChange={handleTabChange}
+        onTabChange={setCurrentTab}
         stationCount={stations.length}
         onRefreshFromGoogle={() => handleManualRefresh(true)}
-        isRefreshing={isRefreshing}
+        isRefreshing={isRefreshing || isLoadingRecords}
         lastRefreshed={lastRefreshed}
-        quotaExceeded={quotaExceeded}
+        hasSyncError={Boolean(syncError)}
       />
 
       {/* Global Toast Notification */}
@@ -749,49 +948,124 @@ export default function App() {
 
       {/* Main Tab Views */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-5">
-        {/* Non-blocking Free-Tier Quota Notice */}
-        {quotaExceeded && (
+        {/* Connection / Apps Script Error Banner */}
+        {syncError && (
           <div className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950 shadow-2xs">
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div className="space-y-0.5">
-                <p className="font-bold text-amber-900">
-                  โควต้าอ่านข้อมูลฟรีประจำวันของ Firebase เต็มชั่วคราว
-                </p>
-                <p className="text-amber-800 leading-relaxed">
-                  ระบบจะรีเซ็ตโควต้าฟรีใหม่อัตโนมัติในวันถัดไป ระหว่างนี้ระบบจะแสดงข้อมูลที่แคชไว้ในเครื่องแทน และคุณยังสามารถลองบันทึกข้อมูลใหม่ได้ตามปกติ
-                </p>
+                <p className="font-bold text-amber-900">แจ้งเตือนการเชื่อมต่อ Google Sheets</p>
+                <p className="text-amber-800 leading-relaxed">{syncError}</p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => handleManualRefresh(true)}
-              disabled={isRefreshing}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-              <span>ลองเชื่อมต่อใหม่</span>
-            </button>
-          </div>
-        )}
-
-        {/* Active Sheet -> Firebase Migration Progress Banner */}
-        {isMigrating && (
-          <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex items-center gap-3 text-xs text-emerald-900 font-medium">
-            <RefreshCw className="w-4 h-4 text-emerald-600 animate-spin shrink-0" />
-            <span>
-              กำลังย้ายข้อมูลประวัติทั้งหมด (รายงานสถานการณ์, อ้อยตกหล่น และรายการสถานี) จาก Google Sheet เข้าสู่ Firebase Firestore...
-            </span>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {syncConfig.scriptWebhookUrl !== DEFAULT_SCRIPT_WEBHOOK_URL && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const restored = resetSyncConfigToPermanentDefault();
+                    setSyncConfig(restored);
+                    invalidateSheetCache();
+                    setSyncError(null);
+                    showNotification('คืนค่า Web App URL เวอร์ชัน 2.0 เรียบร้อยแล้ว กรุณาลองบันทึกใหม่', 'success');
+                  }}
+                  className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                >
+                  คืนค่า URL v2.0
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCurrentTab('appsscript')}
+                className="px-3 py-2 rounded-xl bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer"
+              >
+                ตั้งค่า Apps Script
+              </button>
+              <button
+                type="button"
+                onClick={() => handleManualRefresh(true)}
+                disabled={isRefreshing}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                <span>ลองใหม่</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSyncError(null)}
+                className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-200/60 cursor-pointer"
+                aria-label="ปิดการแจ้งเตือน"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         )}
 
         {currentTab === 'record' && (
-          <RecordForm
-            stations={stations}
-            stationGroups={stationGroups}
-            onSaveRecord={handleSaveRecord}
-            isSyncing={isSyncing}
-          />
+          <div className="space-y-4">
+            {/* Sub-mode Toggle: 24-Slot Batch vs Single Record (with photos) */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 px-4 py-2.5 shadow-2xs">
+              <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-start">
+                <button
+                  type="button"
+                  onClick={() => setRecordMode('batch')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    recordMode === 'batch'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5" />
+                  <span>บันทึกแบบรวมชุด 24 ช่วงเวลา (Batch)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecordMode('single')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    recordMode === 'single'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>บันทึกทีละรายการ (แนบรูปตาชั่ง/เครน)</span>
+                </button>
+              </div>
+              <span className="text-[11px] text-slate-500">
+                วันที่ใช้งานปัจจุบัน: <strong className="text-emerald-800">{toThaiDateFormatted(activeDate)}</strong>
+              </span>
+            </div>
+
+            {recordMode === 'batch' ? (
+              <DailyBatchForm
+                selectedDate={activeDate}
+                onSelectDate={handleSelectActiveDate}
+                records={records}
+                stations={stations}
+                stationGroups={stationGroups}
+                isLoadingDate={isLoadingRecords}
+                isSyncing={isSyncing}
+                resetVersion={resetVersion}
+                onBatchSave={handleBatchSaveRecords}
+                onRefreshDate={() => handleManualRefresh(true)}
+                onExportExcel={() => handleExportExcel(activeDate)}
+                onRequestDeleteDate={() =>
+                  setDeleteDateModal({ dateStr: activeDate, includeFallenCane: false })
+                }
+              />
+            ) : (
+              <RecordForm
+                stations={stations}
+                stationGroups={stationGroups}
+                selectedDate={activeDate}
+                onSelectDate={handleSelectActiveDate}
+                resetVersion={resetVersion}
+                onSaveRecord={handleSaveRecord}
+                isSyncing={isSyncing}
+              />
+            )}
+          </div>
         )}
 
         {currentTab === 'fallen-cane' && (
@@ -812,17 +1086,21 @@ export default function App() {
             records={records}
             stations={stations}
             stationGroups={stationGroups}
-            selectedDate={tableDate}
-            onSelectDate={handleSelectTableDate}
+            selectedDate={activeDate}
+            onSelectDate={handleSelectActiveDate}
             isLoadingDate={isLoadingRecords}
             onDeleteRecord={handleDeleteRecord}
             onUpdateRecord={handleUpdateRecord}
+            onExportExcel={() => handleExportExcel(activeDate)}
+            onRequestDeleteDate={() =>
+              setDeleteDateModal({ dateStr: activeDate, includeFallenCane: false })
+            }
             onSyncAllToGoogle={() => handleManualRefresh(true)}
             onRefreshFromGoogle={() => handleManualRefresh(true)}
             isSyncing={isSyncing}
             isRefreshing={isRefreshing}
             lastRefreshed={lastRefreshed}
-            googleConnected={!quotaExceeded}
+            googleConnected={!syncError}
           />
         )}
 
@@ -833,6 +1111,7 @@ export default function App() {
             stationGroups={stationGroups}
             fallenCaneRecords={fallenCaneRecords}
             onDeleteFallenCane={handleDeleteFallenCaneRecord}
+            onExportExcel={handleExportExcel}
             onRequestScope={handleDashboardRequestScope}
             onRequestFallenScope={handleDashboardFallenRequestScope}
             isLoadingRecords={isLoadingRecords}
@@ -852,9 +1131,6 @@ export default function App() {
             onSaveSyncConfig={handleSaveSyncConfig}
             onPushToCloud={handlePushStationConfigToCloud}
             onPullFromCloud={handlePullStationConfig}
-            onMigrateFromSheet={() => runMigrationFromSheet(true)}
-            isMigrating={isMigrating}
-            migrationStatus={migrationStatus}
             isSyncing={isSyncing}
             isRefreshing={isRefreshing}
             lastRefreshed={lastRefreshed}
@@ -869,6 +1145,70 @@ export default function App() {
         )}
       </main>
 
+      {/* Confirm Modal: Delete ALL records for selected date */}
+      <ConfirmModal
+        isOpen={Boolean(deleteDateModal)}
+        title={
+          deleteDateModal
+            ? `ยืนยันลบข้อมูล${toFullThaiDate(deleteDateModal.dateStr)}?`
+            : 'ยืนยันลบข้อมูลรายวัน'
+        }
+        description={
+          deleteDateModal ? (
+            <div className="space-y-2">
+              <p>
+                ระบบจะลบข้อมูลรายงานสถานการณ์สถานีขนถ่ายอ้อยทั้งหมดของ{' '}
+                <strong className="text-slate-900">
+                  {toFullThaiDate(deleteDateModal.dateStr)}
+                </strong>{' '}
+                (พบ <strong>{modalDateRecordCount}</strong> รายการในหน้าปัจจุบัน) ออกจาก{' '}
+                <strong>Google Sheets</strong> และรีเซ็ตตารางของวันนี้กลับเป็นค่าว่างทันที
+              </p>
+              <p className="text-rose-700 font-semibold">
+                แนะนำให้ดาวน์โหลดไฟล์ Excel (.xlsx) เก็บสำรองไว้ก่อนลบข้อมูล
+              </p>
+            </div>
+          ) : null
+        }
+        extraContent={
+          deleteDateModal ? (
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={() => handleExportExcel(deleteDateModal.dateStr)}
+                className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold cursor-pointer transition-colors"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                <span>ดาวน์โหลด Excel (.xlsx) สำรองก่อนลบ</span>
+              </button>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deleteDateModal.includeFallenCane}
+                  onChange={(e) =>
+                    setDeleteDateModal((prev) =>
+                      prev ? { ...prev, includeFallenCane: e.target.checked } : null
+                    )
+                  }
+                  className="mt-0.5 w-4 h-4 rounded-sm text-rose-600 border-slate-300 focus:ring-rose-500"
+                />
+                <span className="text-xs text-slate-700">
+                  ลบรายงาน<strong>อ้อยตกหล่น</strong>ของวันนี้ด้วย
+                  {modalDateFallenCount > 0 ? ` (${modalDateFallenCount} รายการ)` : ''}
+                </span>
+              </label>
+            </div>
+          ) : null
+        }
+        confirmLabel="ยืนยันลบข้อมูลวันที่นี้"
+        cancelLabel="ยกเลิก"
+        variant="danger"
+        isLoading={isDeletingDate}
+        onConfirm={handleConfirmDeleteDate}
+        onCancel={() => setDeleteDateModal(null)}
+      />
+
       {/* Footer */}
       <footer className="border-t border-slate-200/80 bg-white py-4 px-4 text-center text-xs text-slate-500">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
@@ -876,7 +1216,7 @@ export default function App() {
             ระบบรายงานสถานการณ์สถานีขนถ่ายอ้อย • โรงงานน้ำตาลราชสีมา ปีการผลิต 2569/70 ({stations.length} สถานี)
           </span>
           <span className="text-emerald-700 font-medium">
-            Google Firebase Firestore • โหมดประหยัดโควต้าอ่านข้อมูล
+            Google Sheets (Batch รายวัน 24 ช่วงเวลา) • ไม่มี Auto-Polling
           </span>
         </div>
       </footer>

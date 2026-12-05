@@ -26,11 +26,15 @@ import {
   Info,
 } from 'lucide-react';
 import { PhotoModal } from './PhotoModal';
+import { ConfirmModal } from './ConfirmModal';
 import { compressImageFile } from '../lib/imageUtils';
 
 interface RecordFormProps {
   stations: StationItem[];
   stationGroups: StationGroup[];
+  selectedDate?: string;
+  onSelectDate?: (dateStr: string) => void;
+  resetVersion?: number;
   onSaveRecord: (record: Omit<StationRecord, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   isSyncing: boolean;
   userEmail?: string | null;
@@ -39,6 +43,9 @@ interface RecordFormProps {
 export const RecordForm: React.FC<RecordFormProps> = ({
   stations,
   stationGroups,
+  selectedDate: externalDate,
+  onSelectDate,
+  resetVersion = 0,
   onSaveRecord,
   isSyncing,
   userEmail,
@@ -57,11 +64,18 @@ export const RecordForm: React.FC<RecordFormProps> = ({
 
   // Form states
   const [selectedStation, setSelectedStation] = useState<string>(sortedStations[0]?.name || '');
-  const [selectedDate, setSelectedDate] = useState<string>(initialDate.dateStr);
+  const [localDate, setLocalDate] = useState<string>(externalDate || initialDate.dateStr);
+  const selectedDate = externalDate || localDate;
+  const setSelectedDate = (nextDate: string) => {
+    const safe = nextDate || initialDate.dateStr;
+    setLocalDate(safe);
+    onSelectDate?.(safe);
+  };
   const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>(getCurrentTimeSlot());
   const [selectedStatuses, setSelectedStatuses] = useState<StatusType[]>(['ปกติ']);
   const [note, setNote] = useState<string>('');
   const [recordedBy, setRecordedBy] = useState<string>(userEmail ? userEmail.split('@')[0] : 'เจ้าหน้าที่ขนถ่าย');
+  const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
 
   // Keep selectedStation valid when stations list changes
   useEffect(() => {
@@ -69,6 +83,17 @@ export const RecordForm: React.FC<RecordFormProps> = ({
       setSelectedStation(sortedStations[0].name);
     }
   }, [sortedStations, selectedStation]);
+
+  // Reset form fields when parent wipes selected date
+  useEffect(() => {
+    if (resetVersion === 0) return;
+    setSelectedStatuses(['ปกติ']);
+    setScaleImage(null);
+    setCraneImage(null);
+    setNote('');
+    setSaveSuccessMsg(null);
+    setFormErrorMsg(null);
+  }, [resetVersion]);
 
   // Photo states (Station record)
   const [scaleImage, setScaleImage] = useState<{
@@ -193,12 +218,15 @@ export const RecordForm: React.FC<RecordFormProps> = ({
   };
 
   const handleReset = () => {
-    if (window.confirm('คุณต้องการล้างข้อมูลในฟอร์มนี้ใช่หรือไม่?')) {
-      setSelectedStatuses(['ปกติ']);
-      setScaleImage(null);
-      setCraneImage(null);
-      setNote('');
-    }
+    setConfirmResetOpen(true);
+  };
+
+  const confirmResetForm = () => {
+    setSelectedStatuses(['ปกติ']);
+    setScaleImage(null);
+    setCraneImage(null);
+    setNote('');
+    setConfirmResetOpen(false);
   };
 
   const downloadImageDirectly = (url: string, prefix: string) => {
@@ -439,7 +467,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
               3. อัพโหลดรูปภาพ 2 รูป (ตาชั่ง และ เครน)
             </h3>
             <span className="text-xs text-slate-500">
-              จัดเก็บรูปภาพลง Firebase อัตโนมัติ (รวดเร็ว)
+              จัดเก็บรูปภาพลง Google Drive (แยกโฟลเดอร์รายวันอัตโนมัติ)
             </span>
           </div>
 
@@ -749,6 +777,15 @@ export const RecordForm: React.FC<RecordFormProps> = ({
           }}
         />
       )}
+      <ConfirmModal
+        isOpen={confirmResetOpen}
+        title="ล้างข้อมูลในฟอร์มนี้?"
+        description="สถานะ รูปภาพที่ยังไม่ได้บันทึก และหมายเหตุในฟอร์มจะถูกรีเซ็ตกลับเป็นค่าเริ่มต้น"
+        confirmLabel="ล้างข้อมูล"
+        variant="warning"
+        onConfirm={confirmResetForm}
+        onCancel={() => setConfirmResetOpen(false)}
+      />
     </div>
   );
 };

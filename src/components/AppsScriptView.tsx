@@ -1,7 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { APPS_SCRIPT_CODE } from '../constants/appsScriptCode';
 import { GoogleSyncConfig } from '../types';
-import { DEFAULT_SCRIPT_WEBHOOK_URL, resetSyncConfigToPermanentDefault } from '../lib/storage';
+import {
+  DEFAULT_SCRIPT_WEBHOOK_URL,
+  TARGET_SPREADSHEET_ID,
+  extractSpreadsheetId,
+  resetSyncConfigToPermanentDefault,
+} from '../lib/storage';
+import { addStationRecordToSheet } from '../lib/syncSheet';
+import { getCurrentThaiDate } from '../constants/stations';
 import {
   Code2,
   Copy,
@@ -35,6 +42,9 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
   googleUserEmail,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [spreadsheetId, setSpreadsheetId] = useState(
+    syncConfig.spreadsheetId || TARGET_SPREADSHEET_ID
+  );
   const [webhookUrl, setWebhookUrl] = useState(
     syncConfig.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL
   );
@@ -53,7 +63,12 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
     if (syncConfig.scriptWebhookUrl) {
       setWebhookUrl(syncConfig.scriptWebhookUrl);
     }
-  }, [syncConfig.scriptWebhookUrl]);
+    if (syncConfig.spreadsheetId) {
+      setSpreadsheetId(syncConfig.spreadsheetId);
+    }
+  }, [syncConfig.scriptWebhookUrl, syncConfig.spreadsheetId]);
+
+  const activeSheetId = extractSpreadsheetId(spreadsheetId);
 
   const handleCopyCode = () => {
     navigator.clipboard.writeText(APPS_SCRIPT_CODE);
@@ -63,8 +78,12 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
 
   const handleSaveConfig = () => {
     const urlToSave = webhookUrl.trim() || DEFAULT_SCRIPT_WEBHOOK_URL;
+    const sheetIdToSave = extractSpreadsheetId(spreadsheetId);
+    setSpreadsheetId(sheetIdToSave);
+    setWebhookUrl(urlToSave);
     onSaveSyncConfig({
       ...syncConfig,
+      spreadsheetId: sheetIdToSave,
       scriptWebhookUrl: urlToSave,
     });
     setSavedSuccessMsg(true);
@@ -73,6 +92,7 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
 
   const handleResetToDefault = () => {
     const restored = resetSyncConfigToPermanentDefault();
+    setSpreadsheetId(restored.spreadsheetId || TARGET_SPREADSHEET_ID);
     setWebhookUrl(restored.scriptWebhookUrl || DEFAULT_SCRIPT_WEBHOOK_URL);
     onSaveSyncConfig(restored);
     setSavedSuccessMsg(true);
@@ -80,8 +100,9 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
   };
 
   const handleTestConnection = async () => {
-    if (!webhookUrl) {
-      alert('กรุณากรอก Web App URL ก่อนทดสอบ');
+    const targetUrl = webhookUrl.trim();
+    if (!targetUrl) {
+      setTestResult({ success: false, message: 'กรุณากรอก Google Apps Script Web App URL ก่อนทดสอบ' });
       return;
     }
 
@@ -89,13 +110,44 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
     setTestResult(null);
 
     try {
-      const response = await fetch(webhookUrl);
+      const today = getCurrentThaiDate().dateStr;
+      const urlObj = new URL(targetUrl);
+      urlObj.searchParams.set('spreadsheetId', activeSheetId);
+      urlObj.searchParams.set('includeFallen', '0');
+      urlObj.searchParams.set('includeConfig', '0');
+      urlObj.searchParams.set('date', today);
+      urlObj.searchParams.set('_ts', String(Date.now()));
+
+      const response = await fetch(urlObj.toString(), {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'follow',
+      });
+      if (!response.ok) {
+        setTestResult({
+          success: false,
+          message: `ไม่สามารถเชื่อมต่อได้ (HTTP ${response.status}) กรุณาตรวจสอบสิทธิ์ Deploy เป็น "ทุกคน (Anyone)"`,
+        });
+        return;
+      }
       const data = await response.json();
 
       if (data.status === 'success') {
+        const isV2 = String(data.version || '').startsWith('2');
+        if (!isV2) {
+          setTestResult({
+            success: false,
+            message:
+              'เชื่อมต่อได้ แต่ URL นี้ยังเป็น Apps Script เวอร์ชันเก่า (ไม่รองรับบันทึก Batch 24 ช่วงเวลา และลบรายวัน) กรุณากด "คืนค่า URL ถาวรดั้งเดิม" หรือ Deploy โค้ด v2.0 ใหม่',
+            sheetUrl: data.sheetUrl,
+            driveFolderUrl: data.driveFolderUrl,
+          });
+          return;
+        }
         setTestResult({
           success: true,
-          message: 'เชื่อมต่อสำเร็จ! พร้อมบันทึกข้อมูลและแยกรูปภาพลงโฟลเดอร์รายวันอัตโนมัติ',
+          message: `เชื่อมต่อ Google Sheets สำเร็จ (v${data.version} • Sheet ID: ${data.spreadsheetId || activeSheetId})! พร้อมอ่าน-บันทึกแบบรายวัน (Batch 24 ช่วงเวลา) และลบข้อมูลรายวัน`,
           sheetUrl: data.sheetUrl,
           driveFolderUrl: data.driveFolderUrl,
         });
@@ -105,11 +157,10 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
           message: 'สคริปต์ตอบกลับ: ' + (data.message || 'ไม่ทราบสาเหตุ'),
         });
       }
-    } catch {
-      // Cross-origin / CORS redirect in browser:
+    } catch (err: any) {
       setTestResult({
-        success: true,
-        message: 'บันทึก URL ถาวรเรียบร้อยแล้ว! สามารถกดปุ่ม "ส่งข้อมูลทดสอบพร้อมรูปภาพ" ด้านล่างเพื่อทดสอบการจัดเก็บภาพลงโฟลเดอร์รายวันได้ทันที',
+        success: false,
+        message: `ไม่สามารถอ่านผลลัพธ์ JSON ได้ (${err?.message || 'Network error'}) กรุณาตรวจสอบว่า Deploy เป็น Web App เวอร์ชันใหม่ และตั้งค่าผู้มีสิทธิ์เข้าถึงเป็น "ทุกคน (Anyone)"`,
       });
     } finally {
       setIsTesting(false);
@@ -117,8 +168,9 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
   };
 
   const handleSendTestRecord = async () => {
-    if (!webhookUrl) {
-      alert('กรุณากรอก Web App URL ก่อนส่งข้อมูลทดสอบ');
+    const targetUrl = webhookUrl.trim();
+    if (!targetUrl) {
+      setTestResult({ success: false, message: 'กรุณากรอก Web App URL ก่อนส่งข้อมูลทดสอบ' });
       return;
     }
 
@@ -126,7 +178,6 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
     setTestResult(null);
 
     try {
-      // Generate a mini sample photo for test verification
       const canvas = document.createElement('canvas');
       canvas.width = 400;
       canvas.height = 250;
@@ -143,53 +194,58 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
         ctx.fillText('ปีการผลิต 2569/70 (โฟลเดอร์รายวัน)', 80, 140);
         ctx.fillText(new Date().toLocaleTimeString('th-TH'), 160, 175);
       }
-      const sampleBase64 = canvas.toDataURL('image/jpeg', 0.85);
+      const sampleBase64 = canvas.toDataURL('image/jpeg', 0.75);
 
       const testId = `TEST-${Date.now()}`;
-      const now = new Date();
-      const dateStr = now.toISOString().split('T')[0];
-      const thaiMonths = [
-        'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
-        'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'
-      ];
-      const thaiFormatted = `${now.getDate()} ${thaiMonths[now.getMonth()]} ${now.getFullYear() + 543}`;
+      const { dateStr, thaiFormatted, thaiYear } = getCurrentThaiDate();
+      const nowMs = Date.now();
 
-      const testRecord = {
-        id: testId,
-        thaiDateFormatted: thaiFormatted,
-        timeSlot: '08:00 - 10:00 น.',
-        stationName: 'เครนขามสะแกแสง1',
-        statuses: ['ปกติ', 'ตาชั่งปกติ', 'เครนปกติ'],
-        note: 'ทดสอบบันทึกรูปภาพและจัดเก็บเป็นโฟลเดอร์รายวันใน Google Drive',
-        recordedBy: googleUserEmail || 'ผู้ดูแลระบบ',
-        dateStr: dateStr,
-        scaleImageUrl: sampleBase64,
-        scaleImageName: `ตาชั่ง_ทดสอบ_${testId}.jpg`,
-        craneImageUrl: sampleBase64,
-        craneImageName: `เครน_ทดสอบ_${testId}.jpg`,
-      };
+      const res = await addStationRecordToSheet(
+        {
+          id: testId,
+          thaiDateFormatted: thaiFormatted,
+          buddhistYear: thaiYear,
+          timeSlot: '08:00 - 09:00 น.',
+          stationName: 'เครนขามสะแกแสง1',
+          statuses: ['ปกติ'],
+          note: 'ทดสอบบันทึกรูปภาพและจัดเก็บเป็นโฟลเดอร์รายวันใน Google Drive (ลบออกได้)',
+          recordedBy: googleUserEmail || 'ผู้ดูแลระบบ',
+          dateStr,
+          scaleImageUrl: sampleBase64,
+          scaleImageName: `ตาชั่ง_ทดสอบ_${testId}.jpg`,
+          craneImageUrl: sampleBase64,
+          craneImageName: `เครน_ทดสอบ_${testId}.jpg`,
+          createdAt: nowMs,
+          updatedAt: nowMs,
+          syncedToGoogleSheet: false,
+        },
+        { webhookUrl: targetUrl, spreadsheetId: activeSheetId }
+      );
 
-      await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'addRecord', record: testRecord }),
-        mode: 'no-cors',
-      });
+      if (!res.success) {
+        setTestResult({
+          success: false,
+          message: `ส่งข้อมูลทดสอบไม่สำเร็จ: ${res.message || 'ไม่ทราบสาเหตุ'}`,
+        });
+        return;
+      }
 
-      // Also ensure config is saved
       onSaveSyncConfig({
         ...syncConfig,
-        scriptWebhookUrl: webhookUrl.trim(),
+        spreadsheetId: activeSheetId,
+        scriptWebhookUrl: targetUrl,
       });
 
       setTestResult({
         success: true,
-        message: `ส่งข้อมูลและรูปภาพทดสอบสำเร็จ! สคริปต์ได้สร้างโฟลเดอร์รายวัน "วันที่ ${thaiFormatted}" ใน Google Drive พร้อมบันทึกลิงก์ลงใน Google Sheet เรียบร้อยแล้ว`,
+        message: `บันทึกข้อมูลทดสอบจริงสำเร็จ! (รหัส ${testId}) ลง Google Sheet และสร้างโฟลเดอร์ "${res.data?.dailyFolderName || `วันที่ ${thaiFormatted}`}" เรียบร้อยแล้ว`,
+        driveFolderUrl: res.data?.dailyFolderUrl,
+        sheetUrl: `https://docs.google.com/spreadsheets/d/${activeSheetId}/edit`,
       });
     } catch (err: any) {
       setTestResult({
         success: false,
-        message: 'เกิดข้อผิดพลาดในการส่งข้อมูล: ' + (err.message || err),
+        message: 'เกิดข้อผิดพลาดในการส่งข้อมูล: ' + (err?.message || err),
       });
     } finally {
       setIsTesting(false);
@@ -227,21 +283,21 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
       {/* Connected Google Sheet Target Banner */}
       <div className="bg-amber-500/10 border-2 border-amber-500/30 rounded-2xl p-5 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="bg-amber-600 text-white text-[11px] font-bold px-2.5 py-0.5 rounded-full">
-              Google Sheet เป้าหมาย
+              Google Sheet เป้าหมาย (v2.0 Daily Batch)
             </span>
-            <span className="font-mono text-xs font-bold text-amber-900">
-              ID: 1sWtO4fwScHbvDmu0PrGhFn3__k4QIBjlvDe70Rdokjw
+            <span className="font-mono text-xs font-bold text-amber-900 break-all">
+              ID: {activeSheetId}
             </span>
           </div>
           <p className="text-xs text-amber-800">
-            ระบบจะบันทึกสถานการณ์ลงแท็บ <strong>"ข้อมูลสถานการณ์ขนถ่าย"</strong> และบันทึกอ้อยตกหล่นลงแท็บ <strong>"รายงานอ้อยตกหล่น"</strong> โดยแยกกันอย่างชัดเจน พร้อมบันทึกรูปภาพใน Google Drive ที่เดียวกับชีตนี้
+            ระบบจะบันทึกสถานการณ์ลงแท็บ <strong>"ข้อมูลสถานการณ์ขนถ่าย"</strong> (รองรับอ่านรายวัน, บันทึกรวมชุด <code>batchSaveRecords</code>, ลบรายวัน <code>deleteByDate</code>) และบันทึกอ้อยตกหล่นลงแท็บ <strong>"รายงานอ้อยตกหล่น"</strong>
           </p>
         </div>
 
         <a
-          href="https://docs.google.com/spreadsheets/d/1sWtO4fwScHbvDmu0PrGhFn3__k4QIBjlvDe70Rdokjw/edit"
+          href={`https://docs.google.com/spreadsheets/d/${activeSheetId}/edit`}
           target="_blank"
           rel="noreferrer"
           className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs whitespace-nowrap shadow-xs transition-colors shrink-0"
@@ -327,37 +383,60 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
         </div>
 
         <div className="space-y-3">
-          <div className="flex flex-col sm:flex-row gap-2">
+          {/* Spreadsheet ID Input */}
+          <div className="space-y-1">
+            <label className="block text-xs font-semibold text-slate-700">
+              Google Spreadsheet ID (เปลี่ยนชีตได้ทันทีโดยไม่ต้องแก้โค้ด)
+            </label>
             <input
-              type="url"
-              placeholder="https://script.google.com/macros/s/.../exec"
-              value={webhookUrl}
-              onChange={(e) => setWebhookUrl(e.target.value)}
-              className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs text-slate-800 focus:bg-white focus:ring-2 focus:ring-emerald-200 outline-hidden font-mono"
+              type="text"
+              placeholder={TARGET_SPREADSHEET_ID}
+              value={spreadsheetId}
+              onChange={(e) => setSpreadsheetId(e.target.value)}
+              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs text-slate-800 focus:bg-white focus:ring-2 focus:ring-emerald-200 outline-hidden font-mono"
             />
-            <button
-              onClick={handleSaveConfig}
-              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shadow-xs flex items-center justify-center gap-1.5"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>บันทึก URL ถาวร</span>
-            </button>
-            <button
-              onClick={handleTestConnection}
-              disabled={isTesting}
-              className="flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
-            >
-              <Play className="w-3.5 h-3.5 text-emerald-600" />
-              <span>{isTesting ? 'กำลังทดสอบ...' : 'ทดสอบเชื่อมต่อ'}</span>
-            </button>
-            <button
-              onClick={handleSendTestRecord}
-              disabled={isTesting}
-              className="flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold whitespace-nowrap disabled:opacity-50 shadow-xs"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>ส่งข้อมูลทดสอบพร้อมรูปภาพ</span>
-            </button>
+          </div>
+
+          {/* Web App URL Input */}
+          <div className="space-y-1">
+            <label className="block text-xs font-semibold text-slate-700">
+              Google Apps Script Web App URL (ลงท้ายด้วย /exec)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                placeholder="https://script.google.com/macros/s/.../exec"
+                value={webhookUrl}
+                onChange={(e) => setWebhookUrl(e.target.value)}
+                className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs text-slate-800 focus:bg-white focus:ring-2 focus:ring-emerald-200 outline-hidden font-mono"
+              />
+              <button
+                type="button"
+                onClick={handleSaveConfig}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>บันทึกการตั้งค่า</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleTestConnection}
+                disabled={isTesting}
+                className="flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{isTesting ? 'กำลังทดสอบ...' : 'ทดสอบเชื่อมต่อ'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSendTestRecord}
+                disabled={isTesting}
+                className="flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold whitespace-nowrap disabled:opacity-50 shadow-xs cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>ส่งข้อมูลทดสอบ</span>
+              </button>
+            </div>
           </div>
 
           {/* Saved Toast Banner */}
@@ -507,7 +586,9 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
         <div className="flex items-center justify-between px-5 py-3 bg-slate-900 text-slate-300 border-b border-slate-800">
           <div className="flex items-center gap-2">
             <Code2 className="w-4 h-4 text-emerald-400" />
-            <span className="font-mono text-xs text-white">Code.gs (พร้อมระบบแยกรูปภาพโฟลเดอร์รายวันอัตโนมัติ)</span>
+            <span className="font-mono text-xs text-white">
+              Code.gs (v2.0 Daily Batch: อ่านรายวัน / บันทึก Batch / ลบตามวันที่ / แยกโฟลเดอร์ Drive)
+            </span>
           </div>
           <button
             onClick={handleCopyCode}

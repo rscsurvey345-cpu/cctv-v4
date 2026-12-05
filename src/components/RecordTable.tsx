@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { PhotoModal } from './PhotoModal';
 import { EditRecordModal } from './EditRecordModal';
+import { ConfirmModal } from './ConfirmModal';
 import { getDriveThumbnailUrl, getDriveFallbackUrl } from '../lib/syncSheet';
 import { compressImageFile } from '../lib/imageUtils';
 
@@ -42,6 +43,8 @@ interface RecordTableProps {
   isLoadingDate?: boolean;
   onDeleteRecord: (id: string) => void;
   onUpdateRecord: (updated: StationRecord) => void;
+  onExportExcel?: () => void;
+  onRequestDeleteDate?: () => void;
   onSyncAllToGoogle: () => void;
   onRefreshFromGoogle?: () => void;
   isSyncing: boolean;
@@ -59,12 +62,11 @@ export const RecordTable: React.FC<RecordTableProps> = ({
   isLoadingDate = false,
   onDeleteRecord,
   onUpdateRecord,
-  onSyncAllToGoogle,
+  onExportExcel,
+  onRequestDeleteDate,
   onRefreshFromGoogle,
   isSyncing,
   isRefreshing = false,
-  lastRefreshed = '',
-  googleConnected,
 }) => {
   const today = getCurrentThaiDate();
 
@@ -111,6 +113,12 @@ export const RecordTable: React.FC<RecordTableProps> = ({
   } | null>(null);
 
   const [editingRecord, setEditingRecord] = useState<StationRecord | null>(null);
+  const [tableNotice, setTableNotice] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: 'record'; record: StationRecord }
+    | { kind: 'photo'; record: StationRecord; photoType: 'scale' | 'crane' }
+    | null
+  >(null);
 
   // Filter logic (memoized for selectedDate only)
   const filteredRecords = useMemo(() => {
@@ -182,18 +190,27 @@ export const RecordTable: React.FC<RecordTableProps> = ({
     onUpdateRecord(updated);
   };
 
-  // Handle Photo Delete from Table
+  // Handle Photo Delete from Table (opens ConfirmModal)
   const handleDeletePhotoInTable = (rec: StationRecord, type: 'scale' | 'crane') => {
-    if (window.confirm(`คุณต้องการลบรูปภาพ${type === 'scale' ? 'ตาชั่ง' : 'เครน'}ของ ${rec.stationName} ใช่หรือไม่?`)) {
+    setPendingDelete({ kind: 'photo', record: rec, photoType: type });
+  };
+
+  const executePendingDelete = () => {
+    if (!pendingDelete) return;
+    if (pendingDelete.kind === 'record') {
+      onDeleteRecord(pendingDelete.record.id);
+    } else {
+      const { record: rec, photoType } = pendingDelete;
       const updated: StationRecord = {
         ...rec,
-        ...(type === 'scale'
+        ...(photoType === 'scale'
           ? { scaleImageUrl: undefined, scaleImageName: undefined }
           : { craneImageUrl: undefined, craneImageName: undefined }),
         updatedAt: Date.now(),
       };
       onUpdateRecord(updated);
     }
+    setPendingDelete(null);
   };
 
   // Download single photo
@@ -214,7 +231,8 @@ export const RecordTable: React.FC<RecordTableProps> = ({
   // Export to CSV
   const handleExportCSV = () => {
     if (filteredRecords.length === 0) {
-      alert('ไม่มีข้อมูลที่จะส่งออก');
+      setTableNotice(`ไม่มีข้อมูลในวันที่ ${toThaiDateFormatted(selectedDate)} สำหรับส่งออก CSV`);
+      setTimeout(() => setTableNotice(null), 3500);
       return;
     }
 
@@ -276,25 +294,65 @@ export const RecordTable: React.FC<RecordTableProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             {onRefreshFromGoogle && (
               <button
+                type="button"
                 onClick={onRefreshFromGoogle}
                 disabled={isRefreshing}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold shadow-xs disabled:opacity-50 transition-all cursor-pointer"
-                title="ซิงค์ข้อมูลล่าสุดจาก Firebase Firestore"
+                title="ดึงข้อมูลล่าสุดของวันที่เลือกจาก Google Sheets"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-                <span>{isRefreshing ? 'กำลังซิงค์...' : 'รีเฟรชข้อมูล (Firebase)'}</span>
+                <span>{isRefreshing ? 'กำลังโหลด...' : 'รีเฟรช (Sheets)'}</span>
+              </button>
+            )}
+
+            {onExportExcel && (
+              <button
+                type="button"
+                onClick={onExportExcel}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                title="ส่งออกไฟล์ Excel (.xlsx) ครบทั้ง 24 ช่วงเวลา"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>ดาวน์โหลด Excel (.xlsx)</span>
               </button>
             )}
 
             <button
+              type="button"
               onClick={handleExportCSV}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-emerald-600" />
-              <span>ส่งออก CSV (Excel)</span>
+              <span>CSV</span>
             </button>
+
+            {onRequestDeleteDate && (
+              <button
+                type="button"
+                onClick={onRequestDeleteDate}
+                disabled={isSyncing}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                title={`ลบข้อมูลทั้งหมดของวันที่ ${toThaiDateFormatted(selectedDate)}`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>ลบข้อมูลวันที่เลือก</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {tableNotice && (
+          <div className="px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex items-center justify-between">
+            <span>{tableNotice}</span>
+            <button
+              type="button"
+              onClick={() => setTableNotice(null)}
+              className="text-amber-700 hover:text-amber-950 font-bold cursor-pointer"
+            >
+              ปิด
+            </button>
+          </div>
+        )}
 
         {/* Filter Controls Row */}
         <div
@@ -706,17 +764,10 @@ export const RecordTable: React.FC<RecordTableProps> = ({
                           <Edit className="w-3.5 h-3.5" />
                         </button>
                         <button
-                          onClick={() => {
-                            if (
-                              window.confirm(
-                                `คุณต้องการลบข้อมูล ${rec.stationName} (${rec.timeSlot}) ใช่หรือไม่?`
-                              )
-                            ) {
-                              onDeleteRecord(rec.id);
-                            }
-                          }}
+                          type="button"
+                          onClick={() => setPendingDelete({ kind: 'record', record: rec })}
                           title="ลบข้อมูล"
-                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 hover:text-rose-700 text-slate-600 transition-colors"
+                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 hover:text-rose-700 text-slate-600 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -791,6 +842,26 @@ export const RecordTable: React.FC<RecordTableProps> = ({
           }}
         />
       )}
+      <ConfirmModal
+        isOpen={Boolean(pendingDelete)}
+        title={
+          pendingDelete?.kind === 'photo'
+            ? `ยืนยันลบรูปภาพ${pendingDelete.photoType === 'scale' ? 'ตาชั่ง' : 'เครน'}?`
+            : 'ยืนยันลบรายการบันทึกนี้?'
+        }
+        description={
+          pendingDelete?.kind === 'photo'
+            ? `ต้องการลบรูปภาพ${pendingDelete.photoType === 'scale' ? 'ตาชั่ง' : 'เครน'}ของ ${pendingDelete.record.stationName} (${pendingDelete.record.timeSlot}) ใช่หรือไม่?`
+            : pendingDelete
+            ? `ต้องการลบข้อมูล ${pendingDelete.record.stationName} (${pendingDelete.record.timeSlot}) ออกจาก Google Sheets ใช่หรือไม่?`
+            : ''
+        }
+        confirmLabel="ยืนยันลบ"
+        variant="danger"
+        isLoading={isSyncing}
+        onConfirm={executePendingDelete}
+        onCancel={() => setPendingDelete(null)}
+      />
     </div>
   );
 };

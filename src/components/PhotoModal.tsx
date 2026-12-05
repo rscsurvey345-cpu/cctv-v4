@@ -27,6 +27,7 @@ export const PhotoModal: React.FC<PhotoModalProps> = ({
 }) => {
   const [rotation, setRotation] = useState(0);
   const [zoom, setZoom] = useState(1);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   if (!isOpen) return null;
 
@@ -182,18 +183,38 @@ export const PhotoModal: React.FC<PhotoModalProps> = ({
             )}
 
             {imageUrl && onDeletePhoto && (
-              <button
-                onClick={() => {
-                  if (window.confirm('คุณต้องการลบรูปภาพนี้ใช่หรือไม่?')) {
-                    onDeletePhoto();
-                    onClose();
-                  }
-                }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-medium transition-colors"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>ลบรูป</span>
-              </button>
+              confirmDelete ? (
+                <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-300 rounded-lg px-2 py-1 text-xs">
+                  <span className="text-rose-800 font-semibold">ยืนยันลบรูป?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeletePhoto();
+                      setConfirmDelete(false);
+                      onClose();
+                    }}
+                    className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+                  >
+                    ลบ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>ลบรูป</span>
+                </button>
+              )
             )}
           </div>
         </div>

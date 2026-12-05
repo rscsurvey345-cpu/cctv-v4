@@ -21,6 +21,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { PhotoModal } from './PhotoModal';
+import { ConfirmModal } from './ConfirmModal';
 import { compressImageFile } from '../lib/imageUtils';
 import {
   getDriveThumbnailUrl,
@@ -97,6 +98,8 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
     stationName: string;
     url: string;
   } | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<FallenCaneRecord | null>(null);
 
   // Track Drive images that return error on both primary & fallback
   const [brokenDriveIds, setBrokenDriveIds] = useState<Set<string>>(new Set());
@@ -108,7 +111,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
   const fallenThaiYear = parseInt(fallenYearStr, 10) + 543;
   const formattedFallenThaiDate = toThaiDateFormatted(fallenDate);
 
-  // Show records stored in Firebase (either fast compressed data URL or migrated Drive link)
+  // Show records stored in Google Sheets & Drive (fast compressed data URL or Drive link)
   const verifiedFallenRecords = useMemo(() => {
     return fallenCaneRecords.filter(
       (r) =>
@@ -182,10 +185,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
   };
 
   const handleReset = () => {
-    if (window.confirm('คุณต้องการล้างข้อมูลในฟอร์มนี้ใช่หรือไม่?')) {
-      setFallenImage(null);
-      setFallenNote('');
-    }
+    setConfirmResetOpen(true);
   };
 
   return (
@@ -203,7 +203,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
               รายงานอ้อยตกหล่น
             </h2>
             <p className="text-amber-100 text-xs sm:text-sm mt-1 max-w-2xl">
-              บันทึกข้อมูลรายวัน พร้อมแนบรูปถ่ายอ้อยตกหล่นลงฐานข้อมูล Firebase
+              บันทึกข้อมูลรายวัน พร้อมแนบรูปถ่ายอ้อยตกหล่นลง Google Sheets และ Google Drive
             </p>
           </div>
           <div className="bg-white/10 border border-white/20 rounded-xl p-3 text-right backdrop-blur-xs shrink-0">
@@ -252,7 +252,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
           </h3>
           <div className="inline-flex items-center gap-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-300 px-3 py-1 rounded-xl font-medium">
             <FolderTree className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>ฐานข้อมูลความเร็วสูง: Firebase Firestore</span>
+            <span>ฐานข้อมูล: Google Sheets &amp; Drive (แยกรายวัน)</span>
           </div>
         </div>
 
@@ -373,7 +373,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
                     สถานี: <strong>{fallenStation}</strong> • วันที่: {formattedFallenThaiDate}
                   </p>
                   <p className="text-[11px] text-amber-700 mt-0.5">
-                    จัดเก็บลงฐานข้อมูล Firebase Firestore ทันที
+                    จัดเก็บลง Google Sheets และ Google Drive (โฟลเดอร์รายวัน)
                   </p>
                 </div>
               </div>
@@ -478,7 +478,7 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
             <FileCheck className="w-4 h-4" />
             <span>
               {isSaving
-                ? 'กำลังบันทึกลง Firebase...'
+                ? 'กำลังบันทึกลง Google Sheets...'
                 : 'บันทึกรายงานอ้อยตกหล่น'}
             </span>
           </button>
@@ -635,12 +635,8 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
                       {onDeleteFallenCane && (
                         <button
                           type="button"
-                          onClick={() => {
-                            if (window.confirm(`ต้องการลบรายงานอ้อยตกหล่นของ ${item.stationName} หรือไม่?`)) {
-                              onDeleteFallenCane(item.id);
-                            }
-                          }}
-                          className="p-1 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-md transition-colors"
+                          onClick={() => setPendingDeleteItem(item)}
+                          className="p-1 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
                           title="ลบรายงาน"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -684,6 +680,39 @@ export const FallenCaneForm: React.FC<FallenCaneFormProps> = ({
           imageType="fallen"
         />
       )}
+      <ConfirmModal
+        isOpen={confirmResetOpen}
+        title="ล้างข้อมูลในฟอร์มนี้?"
+        description="รูปภาพและหมายเหตุที่กรอกไว้ในฟอร์มจะถูกล้างออก"
+        confirmLabel="ล้างข้อมูล"
+        variant="warning"
+        onConfirm={() => {
+          setFallenImage(null);
+          setFallenNote('');
+          setConfirmResetOpen(false);
+        }}
+        onCancel={() => setConfirmResetOpen(false)}
+      />
+
+      <ConfirmModal
+        isOpen={Boolean(pendingDeleteItem)}
+        title="ยืนยันลบรายงานอ้อยตกหล่น?"
+        description={
+          pendingDeleteItem
+            ? `ต้องการลบรายงานอ้อยตกหล่นของ ${pendingDeleteItem.stationName} (${pendingDeleteItem.thaiDateFormatted}) ออกจาก Google Sheets ใช่หรือไม่?`
+            : ''
+        }
+        confirmLabel="ยืนยันลบ"
+        variant="danger"
+        isLoading={isSyncing}
+        onConfirm={() => {
+          if (pendingDeleteItem && onDeleteFallenCane) {
+            onDeleteFallenCane(pendingDeleteItem.id);
+          }
+          setPendingDeleteItem(null);
+        }}
+        onCancel={() => setPendingDeleteItem(null)}
+      />
     </div>
   );
 };
